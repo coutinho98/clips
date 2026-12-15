@@ -28,3 +28,4 @@ logs/
 # tokens OAuth gerados
 *youtube_token.json
 *client_secret*.json
+.pytest_cache/
