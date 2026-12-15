@@ -81,3 +81,24 @@ class TestReduzirCorte:
         ini, fim = cr._reduzir_corte(0, 80, segs, 45)
         assert fim - ini <= 50
         assert fim > ini
+
+
+class TestLimitesDaIA:
+    def test_mantem_limites_e_adiciona_reacao_sem_invadir_proxima_fala(self):
+        segs = [seg(0, 10, "começo."), seg(10.2, 50, "meio longo."), seg(50.5, 60, "fim."), seg(65, 70, "outro assunto.")]
+        out = cr.refinar_cortes([{"inicio_seg": 0.0, "fim_seg": 60.0, "limites_ia": True}],
+                                {"segmentos": segs}, duracao_min=20, duracao_max=45)
+        assert out[0]["inicio_seg"] == 0.0
+        # não foi cortado para 45s; ganhou respiro de reação até antes da próxima fala
+        assert 60.0 < out[0]["fim_seg"] <= 61.2
+
+    def test_reacao_para_antes_da_proxima_fala(self):
+        segs = [seg(0, 30, "a."), seg(30.4, 40, "b.")]
+        out = cr.refinar_cortes([{"inicio_seg": 0.0, "fim_seg": 30.0, "limites_ia": True}], {"segmentos": segs})
+        assert out[0]["fim_seg"] <= 30.4
+
+    def test_respeita_teto_da_ia(self):
+        segs = _segmentos_continuos(60, dur=3.0)
+        out = cr.refinar_cortes([{"inicio_seg": 0.0, "fim_seg": 150.0, "limites_ia": True}],
+                                {"segmentos": segs}, duracao_max_ia=90)
+        assert out[0]["fim_seg"] - out[0]["inicio_seg"] <= 90

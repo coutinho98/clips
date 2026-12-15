@@ -1,7 +1,16 @@
 import re
 
 
-def refinar_cortes(cortes, transcricao, duracao_min=20, duracao_max=90):
+REACAO_SEG = 1.2
+
+
+def refinar_cortes(cortes, transcricao, duracao_min=20, duracao_max=90, duracao_max_ia=90):
+    """Ajusta os limites dos cortes às frases.
+
+    Cortes com limites escolhidos pela IA ("limites_ia") já começam e terminam
+    em frases; aqui só ganham um respiro para a reação e respeitam duracao_max_ia.
+    Os demais passam pelo ajuste completo (snap, silêncio, duracao_min/max).
+    """
     segmentos = transcricao.get("segmentos", [])
     if not segmentos or not cortes:
         return cortes
@@ -11,6 +20,18 @@ def refinar_cortes(cortes, transcricao, duracao_min=20, duracao_max=90):
         rc = dict(corte)
         inicio = rc.get("inicio_seg", 0)
         fim = rc.get("fim_seg", inicio + 60)
+
+        if rc.get("limites_ia"):
+            inicio, fim = _trim_silencio(inicio, fim, segmentos)
+            if fim - inicio > duracao_max_ia:
+                inicio, fim = _reduzir_corte(inicio, fim, segmentos, duracao_max_ia)
+            fim = min(_com_reacao(fim, segmentos), inicio + duracao_max_ia)
+            rc["inicio_seg"] = inicio
+            rc["fim_seg"] = fim
+            rc["texto"] = _texto_no_intervalo(segmentos, inicio, fim)
+            rc["duracao"] = fim - inicio
+            refinars.append(rc)
+            continue
 
         inicio, fim = _snap_para_sentenca(inicio, fim, segmentos)
         rc["inicio_seg"] = inicio
@@ -36,6 +57,15 @@ def refinar_cortes(cortes, transcricao, duracao_min=20, duracao_max=90):
     refinars = _remover_sobreposicao(refinars)
 
     return refinars
+
+
+def _com_reacao(fim, segmentos, reacao=REACAO_SEG):
+    """Estende o fim até `reacao` s para pegar risada/reação, sem entrar na próxima fala."""
+    prox_inicio = min((s["inicio"] for s in segmentos if s["inicio"] >= fim - 0.01), default=None)
+    alvo = fim + reacao
+    if prox_inicio is not None:
+        alvo = min(alvo, max(fim, prox_inicio - 0.05))
+    return alvo
 
 
 def _snap_para_sentenca(inicio, fim, segmentos):

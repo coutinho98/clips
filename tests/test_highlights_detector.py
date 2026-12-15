@@ -135,3 +135,114 @@ class TestParserAvaliacao:
     def test_lista_cortes(self):
         r = hd._parsear_resposta_bruta('{"cortes": [{"titulo": "a"}, {"titulo": "b"}]}')
         assert [c["titulo"] for c in r] == ["a", "b"]
+
+
+# ── Cobertura total + limites escolhidos pela IA ─────────────────────────────
+
+def _live(n_segs, dur=2.0):
+    from conftest import seg
+    return [seg(i * dur, (i + 1) * dur - 0.2, f"frase numero {i} com algumas palavras aqui.") for i in range(n_segs)]
+
+
+class TestJanelasCobertura:
+    def test_cobre_a_live_inteira(self):
+        segs = _live(300)  # 10 min
+        janelas = hd._janelas_cobertura(segs, janela=60, passo=30)
+        assert janelas[0]["inicio_seg"] == segs[0]["inicio"]
+        assert janelas[-1]["fim_seg"] >= segs[-1]["fim"] - 60
+        # sem buracos: cada janela começa antes do fim da anterior
+        for a, b in zip(janelas, janelas[1:]):
+            assert b["inicio_seg"] < a["fim_seg"]
+
+    def test_janelas_alinhadas_a_frases_e_no_limite(self):
+        segs = _live(100)
+        inicios = {s["inicio"] for s in segs}
+        fins = {s["fim"] for s in segs}
+        for j in hd._janelas_cobertura(segs, janela=60, passo=30):
+            assert j["inicio_seg"] in inicios and j["fim_seg"] in fins
+            assert j["fim_seg"] - j["inicio_seg"] <= 60
+
+    def test_frase_maior_que_a_janela_nao_trava(self):
+        from conftest import seg
+        segs = [seg(0, 200, "uma fala enorme sem pausa nenhuma por muito tempo mesmo"), seg(201, 203, "fim de tudo agora sim pessoal valeu")]
+        assert len(hd._janelas_cobertura(segs, janela=60, passo=30)) >= 1
+
+    def test_vazio(self):
+        assert hd._janelas_cobertura([]) == []
+
+
+class TestSelecionarJanelas:
+    def test_prefere_score_e_evita_janelas_sobrepostas(self):
+        js = [{"inicio_seg": i * 30.0, "fim_seg": i * 30.0 + 60, "peso": 0} for i in range(6)]
+        scores = {0: 3, 1: 9, 2: 8, 3: 2, 4: 7, 5: 1}
+        top = hd._selecionar_janelas(js, scores, top_n=3)
+        # 2 sobrepõe 1 em 30s -> pulado; 4 entra
+        assert [j["inicio_seg"] for j in top][:2] == [30.0, 120.0]
+        assert all(j["score_pre"] is not None for j in top)
+
+    def test_sem_scores_usa_peso(self):
+        js = [{"inicio_seg": i * 100.0, "fim_seg": i * 100.0 + 60, "peso": p} for i, p in enumerate([1, 5, 3])]
+        assert hd._selecionar_janelas(js, {}, top_n=1)[0]["peso"] == 5
+
+
+class TestLimitesPorIds:
+    def test_converte_ids_em_segundos(self):
+        segs = _live(40)  # frases de 2s
+        assert hd._limites_por_ids({"inicio_id": 3, "fim_id": 20}, segs) == (segs[2]["inicio"], segs[19]["fim"])
+
+    def test_curto_demais_estica_ate_o_minimo(self):
+        segs = _live(40)
+        ini, fim = hd._limites_por_ids({"inicio_id": 5, "fim_id": 6}, segs, dur_min=15)
+        assert fim - ini >= 15 and ini == segs[4]["inicio"]
+
+    def test_longo_demais_encolhe_sem_cortar_frase(self):
+        segs = _live(80)
+        ini, fim = hd._limites_por_ids({"inicio_id": 1, "fim_id": 80}, segs, dur_max=30)
+        assert fim - ini <= 30 and fim in {s["fim"] for s in segs}
+
+    @pytest.mark.parametrize("r", [{}, {"inicio_id": "x", "fim_id": 3}, {"inicio_id": 9, "fim_id": 2},
+                                   {"inicio_id": 0, "fim_id": 5}, {"inicio_id": 1, "fim_id": 999}])
+    def test_ids_invalidos(self, r):
+        assert hd._limites_por_ids(r, _live(20)) is None
+
+
+class TestDetectarHighlightsFluxo:
+    def test_le_a_live_toda_e_usa_limites_da_ia(self, monkeypatch):
+        segs = _live(600)  # 20 min
+        chamadas = {"pre": 0, "aval": 0}
+
+        def fake_ia(prompt, conteudo, usar_ollama, max_tokens=None):
+            if "pré-avaliador" in prompt:
+                chamadas["pre"] += 1
+                n = conteudo.count("\n\n") + 1
+                return json.dumps({"resultados": [{"id": i + 1, "score": 6} for i in range(n)]})
+            chamadas["aval"] += 1
+            return json.dumps({"bom": True, "score_viral": 8, "titulo": "T", "hook_text": "frase numero",
+                               "tema": f"tema {chamadas['aval']}", "inicio_id": 5, "fim_id": 20})
+
+        monkeypatch.setattr(hd, "_chamar_ia", fake_ia)
+        monkeypatch.setattr(hd, "_usar_ollama", lambda: False)
+        monkeypatch.setattr(hd, "OPENAI_API_KEY", "x")
+        monkeypatch.setattr(hd, "_remover_temas_duplicados", lambda c: c)
+        cortes = hd.detectar_highlights({"segmentos": segs}, max_cortes=3)
+
+        n_janelas = len(hd._janelas_cobertura(segs))
+        assert chamadas["pre"] == -(-n_janelas // hd.COBERTURA_LOTE)  # todos os trechos lidos
+        assert 0 < len(cortes) <= 3
+        for c in cortes:
+            assert c["limites_ia"] is True
+            assert 15 <= c["fim_seg"] - c["inicio_seg"] <= hd.DUR_MAX_IA
+
+
+def test_ia_fora_do_ar_aborta_sem_avaliar(monkeypatch):
+    chamadas = []
+
+    def falha(prompt, conteudo, usar_ollama, max_tokens=None):
+        chamadas.append(prompt)
+        raise RuntimeError("401")
+
+    monkeypatch.setattr(hd, "_chamar_ia", falha)
+    monkeypatch.setattr(hd, "_usar_ollama", lambda: False)
+    monkeypatch.setattr(hd, "OPENAI_API_KEY", "x")
+    assert hd.detectar_highlights({"segmentos": _live(300)}, max_cortes=3) == []
+    assert all("pré-avaliador" in p for p in chamadas)  # nenhuma avaliação detalhada
