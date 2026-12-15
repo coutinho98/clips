@@ -40,9 +40,18 @@ async def lifespan(app):
 
 app = FastAPI(title="Dark Channel Bot", version="1.0.0", lifespan=lifespan)
 
+# O front fala com a API pelo proxy do Vite (mesma origem); CORS aberto
+# só para as origens locais de desenvolvimento, configurável por env.
+CORS_ORIGINS = [
+    o.strip() for o in os.getenv(
+        "API_CORS_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000",
+    ).split(",") if o.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -87,4 +96,7 @@ if WEB_DIR.exists():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("api.main:app", host="0.0.0.0", port=8000, reload=False, timeout_keep_alive=5, timeout_graceful_shutdown=3)
+    # Padrão: só esta máquina. Para expor na rede: API_HOST=0.0.0.0 (sem autenticação!)
+    host = os.getenv("API_HOST", "127.0.0.1")
+    port = int(os.getenv("API_PORT", "8000"))
+    uvicorn.run("api.main:app", host=host, port=port, reload=False, timeout_keep_alive=5, timeout_graceful_shutdown=3)

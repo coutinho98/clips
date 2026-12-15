@@ -111,7 +111,14 @@ def _transcrever_corte_local(cut_path):
         return None, duracao
 
 
+def _cut_id_valido(cut_id):
+    """cut_id tem que ser um nome simples, sem caminhos (evita ../ após unquote)."""
+    return bool(cut_id) and cut_id == Path(cut_id).name and not cut_id.startswith(".")
+
+
 def _get_cut_data(cut_id):
+    if not _cut_id_valido(cut_id):
+        return None
     meta_name = cut_id.replace("corte_", "") + "_meta.json"
     meta_path = PASTA_TEMP / meta_name
     if meta_path.exists():
@@ -190,6 +197,8 @@ async def get_available_tags():
 async def update_cut_tags(cut_id: str, body: dict):
     from urllib.parse import unquote
     cut_id = unquote(cut_id)
+    if not _cut_id_valido(cut_id):
+        return JSONResponse({"error": "invalid cut id"}, status_code=400)
     meta_path = _get_meta_path(cut_id)
 
     if not meta_path.exists():
