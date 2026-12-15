@@ -200,6 +200,23 @@ def transcrever_com_parakeet(caminho_audio, idioma="pt"):
     finally:
         if cleanup and os.path.exists(wav_path):
             os.remove(wav_path)
+        liberar_modelo()
+
+
+def liberar_modelo():
+    """Tira o Parakeet da GPU: a detecção (Ollama) e o YOLO precisam da VRAM em seguida."""
+    global _MODELO_CACHE
+    if _MODELO_CACHE is None:
+        return
+    _MODELO_CACHE = None
+    import gc
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
 
 
 def _probe_duracao(wav_path):
