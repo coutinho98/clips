@@ -50,18 +50,18 @@ def _snap_para_sentenca(inicio, fim, segmentos):
 
     if primeiro:
         novo_inicio = primeiro["inicio"]
-        if _fim_de_sentenca(_sentenca_antes(primeiro, segmentos)):
+        if _fim_de_sentenca(_sentenca_antes(primeiro, segmentos), segmentos):
             pass
         else:
             prev = _segmento_antes(primeiro, segmentos)
             if prev and (primeiro["inicio"] - prev["fim"]) < 1.5:
-                if _fim_de_sentenca(prev):
+                if _fim_de_sentenca(prev, segmentos):
                     novo_inicio = prev["fim"]
         inicio = novo_inicio
 
     if ultimo:
         novo_fim = ultimo["fim"]
-        if not _fim_de_sentenca(ultimo):
+        if not _fim_de_sentenca(ultimo, segmentos):
             prox = _segmento_depois(ultimo, segmentos)
             if prox and (prox["inicio"] - ultimo["fim"]) < 1.5:
                 novo_fim = prox["fim"]
@@ -81,14 +81,14 @@ def _trim_silencio(inicio, fim, segmentos):
     primeiro = segs_no_corte[0]
     gap_inicio = primeiro["inicio"] - inicio
     if gap_inicio > 2.0:
-        inicio = primeiro["inicio"] - 0.3
+        inicio = primeiro["inicio"] - 0.5
         if inicio < 0:
             inicio = 0
 
     ultimo = segs_no_corte[-1]
     gap_fim = fim - ultimo["fim"]
     if gap_fim > 2.0:
-        fim = ultimo["fim"] + 0.3
+        fim = ultimo["fim"] + 0.5
 
     return inicio, fim
 
@@ -124,9 +124,6 @@ def _expandir_corte(inicio, fim, segmentos, duracao_min):
             else:
                 break
 
-        if not expandir_frente:
-            break
-
     return inicio, fim
 
 
@@ -138,29 +135,28 @@ def _reduzir_corte(inicio, fim, segmentos, duracao_max):
 
     segs_no_corte.sort(key=lambda s: s["inicio"])
 
-    centro = (inicio + fim) / 2.0
-    novo_inicio = centro - duracao_max / 2.0
-    novo_fim = centro + duracao_max / 2.0
+    duracao_atual = fim - inicio
+    excesso = duracao_atual - duracao_max
 
-    for s in segs_no_corte:
-        if s["inicio"] <= novo_inicio <= s["fim"]:
-            novo_inicio = s["inicio"]
-            break
-        if s["fim"] <= novo_inicio:
-            continue
-        if s["inicio"] > novo_inicio:
-            novo_inicio = s["inicio"]
-            break
+    corte_fim = fim - excesso * 0.7
+    corte_inicio = inicio + excesso * 0.3
 
-    for s in reversed(segs_no_corte):
-        if s["inicio"] <= novo_fim <= s["fim"]:
-            novo_fim = s["fim"]
-            break
-        if s["inicio"] >= novo_fim:
-            continue
-        if s["fim"] < novo_fim:
-            novo_fim = s["fim"]
-            break
+    # Preferência: encolher até a fronteira de segmento mais próxima POR DENTRO,
+    # assim o corte termina em frase completa e não passa do máximo.
+    dentro_ini = next((s["inicio"] for s in segs_no_corte if s["inicio"] >= corte_inicio), None)
+    dentro_fim = None
+    if dentro_ini is not None:
+        dentro_fim = next(
+            (s["fim"] for s in reversed(segs_no_corte)
+             if s["fim"] <= corte_fim and s["fim"] > dentro_ini),
+            None,
+        )
+    if dentro_fim is not None and dentro_fim - dentro_ini >= duracao_max * 0.6:
+        return max(inicio, dentro_ini), min(fim, dentro_fim)
+
+    # Segmentos longos demais: arredonda para fora e corta duro se estourar.
+    novo_inicio = next((s["inicio"] for s in segs_no_corte if s["fim"] >= corte_inicio), inicio)
+    novo_fim = next((s["fim"] for s in reversed(segs_no_corte) if s["inicio"] <= corte_fim), fim)
 
     if novo_fim - novo_inicio > duracao_max + 5:
         novo_fim = novo_inicio + duracao_max
@@ -196,11 +192,28 @@ def _remover_sobreposicao(cortes, distancia_min=15):
     return resultado
 
 
-def _fim_de_sentenca(seg):
+_CONECTIVOS_INICIO = re.compile(
+    r"^(então|mas|e|aí|daí|porque|olha|né|tá|meu|nossa|cara)\b"
+)
+
+
+def _fim_de_sentenca(seg, segmentos=None):
+    if not seg:
+        return False
     texto = seg.get("texto", "").strip()
     if not texto:
         return False
-    return bool(re.search(r'[.!?]$', texto))
+    if re.search(r'[.!?…]$', texto):
+        return True
+    if not segmentos:
+        return False
+    prox = _segmento_depois(seg, segmentos)
+    if not prox:
+        return True
+    if prox.get("inicio", 0) - seg.get("fim", 0) >= 1.5:
+        return True
+    prox_texto = prox.get("texto", "").strip().lower()
+    return bool(_CONECTIVOS_INICIO.match(prox_texto))
 
 
 def _sentenca_antes(seg, segmentos):

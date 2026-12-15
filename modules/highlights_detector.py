@@ -49,7 +49,7 @@ Responda APENAS com JSON válido:
 {"bom": true, "categoria": "tipo", "score_viral": 8, "titulo": "título curto em português", "hook_text": "CITAÇÃO REAL do segmento em português", "motivo": "razão breve em português", "tema": "tema principal em 3 palavras máximo", "inicio_sugerido": "primeira frase relevante do ANTES ou SEGMENTO que inicia o tópico"}
 
 GUIA DE SCORE (seja honesto e preciso):
-- 9-10: Momento nuclear. Algo chocante, revelação enorme, confronto explosivo, alguém chorando/breaking down, confissão, plot twist gigante.
+- 9-10: Momento nuclear. Algo chocante, revelação enorme, confronto explosivo, alguém chorando, confissão, plot twist gigante.
 - 7-8: Momento muito forte. Opinião polêmica ousada, reação engraçada inesperada, argumento acalorado, história surpreendente, frase impactante.
 - 5-6: Momento decente. Opinião interessante, humor leve, história meio envolvente.
 - 3-4: Abaixo da média. Conversa normal, nada notável.
@@ -70,7 +70,23 @@ REGRAS:
 - inicio_sugerido: A primeira frase do clipe que faz sentido como PONTO DE PARTIDA. Deve ser uma frase real do [ANTES] ou [SEGMENTO].
 - Cada clipe deve ser sobre um TÓPICO DIFERENTE. Duplicatas desperdiçam vagas.
 - Se for chato: {"bom": false, "categoria": "", "score_viral": 0, "titulo": "", "hook_text": "", "motivo": "", "tema": "", "inicio_sugerido": ""}
-- NÃO seja generoso demais. Maioria de conteúdo de podcast é 3-5. Só momentos excepcionais ganham 7+."""
+- NÃO seja generoso demais. Maioria de conteúdo de podcast é 3-5. Só momentos excepcionais ganham 7+.
+
+EXEMPLOS:
+
+Bom (score 8): {"bom": true, "categoria": "confronto", "score_viral": 8, "titulo": "Covarde Demais Pra Admitir", "hook_text": "ele foi covarde demais pra admitir que tava errado", "motivo": "Confronto direto com tensão emocional alta", "tema": "covardia conflito", "inicio_sugerido": "o problema é o seguinte"}
+
+Ruim (score 3): {"bom": false, "categoria": "conversa", "score_viral": 3, "titulo": "", "hook_text": "", "motivo": "Conversa normal sem momento viral", "tema": "conversa rotina", "inicio_sugerido": ""}"""
+
+
+PROMPT_PRE_SCREEN = """Você é um pré-avaliador de conteúdo viral. Abaixo estão {n} trechos numerados de um podcast/live brasileiro.
+
+Para cada trecho, dê um score rápido (1-10) de potencial viral baseado apenas no texto.
+
+Responda APENAS com JSON válido:
+{{"resultados": [{{"id": 1, "score": 7}}, {{"id": 2, "score": 3}}, ...]}}
+
+SCORE: 9-10 nuclear, 7-8 muito forte, 5-6 decente, 3-4 fraco, 1-2 chato."""
 
 
 FOCUS_DESCRICOES = {
@@ -155,7 +171,10 @@ def _usar_ollama():
     return _ollama_cache["result"]
 
 
-def _chamar_ollama(system_prompt, user_content):
+OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "8192"))
+
+
+def _chamar_ollama(system_prompt, user_content, num_predict=400):
     payload = {
         "model": OLLAMA_MODEL,
         "messages": [
@@ -165,7 +184,8 @@ def _chamar_ollama(system_prompt, user_content):
         "stream": False,
         "options": {
             "temperature": 0.2,
-            "num_predict": 400,
+            "num_predict": num_predict,
+            "num_ctx": OLLAMA_NUM_CTX,
         }
     }
     resp = requests.post(f"{OLLAMA_URL}/api/chat", json=payload, timeout=300)
@@ -173,7 +193,7 @@ def _chamar_ollama(system_prompt, user_content):
     return resp.json()["message"]["content"]
 
 
-def _chamar_openai(system_prompt, user_content):
+def _chamar_openai(system_prompt, user_content, max_tokens=800):
     from openai import OpenAI
     client = OpenAI(api_key=OPENAI_API_KEY)
     resposta = client.chat.completions.create(
@@ -183,7 +203,7 @@ def _chamar_openai(system_prompt, user_content):
             {"role": "user", "content": user_content},
         ],
         temperature=0.2,
-        max_tokens=800,
+        max_tokens=max_tokens,
     )
     return resposta.choices[0].message.content.strip()
 
@@ -242,8 +262,9 @@ def detectar_highlights(transcricao, picos_audio=None, max_cortes=5, focus_tag=N
         cats_count[cat] = cats_count.get(cat, 0) + 1
     for cat, count in sorted(cats_count.items(), key=lambda x: -x[1]):
         print(f"    {cat}: {count}")
-    print(f"  Avaliando com IA (paralelo)...")
-    avaliados = _avaliar_candidatos_paralelo(candidatos, ollama_disponivel, segmentos, focus_tag=focus_tag)
+    print(f"  Avaliando com IA...")
+    top_candidatos = _pre_screen_batch(candidatos, ollama_disponivel, max_cortes * 3)
+    avaliados = _avaliar_candidatos_paralelo(top_candidatos, ollama_disponivel, segmentos, focus_tag=focus_tag)
 
     avaliados.sort(key=lambda x: x.get("score_viral") or 0, reverse=True)
 
@@ -270,6 +291,86 @@ def detectar_highlights(transcricao, picos_audio=None, max_cortes=5, focus_tag=N
         print(f"    [{cat}] {score}/10 - {titulo}")
 
     return avaliados
+
+
+PRE_SCREEN_LOTE = 12
+PRE_SCREEN_CHARS = 300
+
+
+def _parsear_scores_pre_screen(conteudo, n):
+    """Extrai {indice_local: score} da resposta do pré-filtro (ids 1..n)."""
+    dados = _extrair_json_objeto(conteudo or "")
+    if not dados:
+        return {}
+    resultados = dados.get("resultados", [])
+    if not isinstance(resultados, list):
+        return {}
+    scores = {}
+    for r in resultados:
+        if not isinstance(r, dict):
+            continue
+        try:
+            idx = int(r.get("id", 0)) - 1
+            score = float(r.get("score", 0))
+        except (TypeError, ValueError):
+            continue
+        if 0 <= idx < n:
+            scores[idx] = score
+    return scores
+
+
+def _pre_screen_batch(candidatos, ollama_disponivel, top_n, tamanho_lote=PRE_SCREEN_LOTE):
+    """Reduz a lista de candidatos para top_n com avaliação rápida em lotes.
+
+    Candidatos que a IA não pontuou ficam atrás dos pontuados; empates são
+    resolvidos pelo peso heurístico, nunca pela posição na live.
+    """
+    if len(candidatos) <= top_n:
+        return candidatos
+
+    scores = {}
+    lotes_ok = 0
+    for ini in range(0, len(candidatos), tamanho_lote):
+        lote = candidatos[ini:ini + tamanho_lote]
+        linhas = [
+            f"[{j + 1}] {c['texto'][:PRE_SCREEN_CHARS].replace(chr(10), ' ')}"
+            for j, c in enumerate(lote)
+        ]
+        prompt = PROMPT_PRE_SCREEN.format(n=len(lote))
+        try:
+            conteudo = _chamar_ia(prompt, "\n\n".join(linhas), ollama_disponivel,
+                                  max_tokens=40 + 20 * len(lote))
+        except Exception as e:
+            print(f"  Pre-screen: lote {ini // tamanho_lote + 1} falhou ({e})")
+            continue
+        lote_scores = _parsear_scores_pre_screen(conteudo, len(lote))
+        if lote_scores:
+            lotes_ok += 1
+        for j, sc in lote_scores.items():
+            scores[ini + j] = sc
+
+    def _chave(i):
+        return (i in scores, scores.get(i, 0), candidatos[i].get("peso", 0))
+
+    ordenados = sorted(range(len(candidatos)), key=_chave, reverse=True)
+    top_ids = set(ordenados[:top_n])
+    top = [c for i, c in enumerate(candidatos) if i in top_ids]
+    total_lotes = -(-len(candidatos) // tamanho_lote)
+    print(f"  Pre-screen: {len(candidatos)} -> {len(top)} candidatos "
+          f"({lotes_ok}/{total_lotes} lotes pontuados, {len(scores)} scores)")
+    return top
+
+
+def _verificar_hook_na_transcricao(hook_text, texto_segmento):
+    if not hook_text or not texto_segmento:
+        return False
+    hook_clean = re.sub(r'[^\w\s]', '', hook_text.lower().strip())
+    texto_clean = re.sub(r'[^\w\s]', '', texto_segmento.lower())
+    hook_words = [w for w in hook_clean.split() if len(w) > 2]
+    if not hook_words:
+        return False
+    matches = sum(1 for w in hook_words if w in texto_clean)
+    return matches / len(hook_words) >= 0.6
 
 
 def _avaliar_candidatos_paralelo(candidatos, ollama_disponivel, segmentos, max_workers=4, focus_tag=None):
@@ -323,6 +424,8 @@ def _avaliar_candidatos_paralelo(candidatos, ollama_disponivel, segmentos, max_w
                 resultado["tags"] = tag_list
                 resultado["descricao"] = " ".join(f"#{t}" for t in tag_list)
                 if not resultado.get("hook_text"):
+                    resultado["hook_text"] = _hook_do_texto(texto)
+                elif not _verificar_hook_na_transcricao(resultado["hook_text"], texto):
                     resultado["hook_text"] = _hook_do_texto(texto)
                 if not resultado.get("titulo"):
                     resultado["titulo"] = texto[:40].strip() + "..."
@@ -587,10 +690,32 @@ def _dividir_bloco(bloco, segmentos, max_dur):
     return sub_blocos
 
 
+# Sufixos ordenados do mais longo ao mais curto; nada com menos de 3 letras,
+# para não juntar palavras sem relação (ex.: "dado" ~ "dador" ~ "da").
+_SUFIXOS_PT = sorted({
+    "amente", "imento", "amento", "ações", "ições", "idades", "idade",
+    "adores", "adoras", "ador", "adora", "antes", "ante", "ando", "endo", "indo",
+    "aram", "eram", "iram", "arem", "erem", "irem", "aria", "eria", "iria",
+    "asse", "esse", "isse", "aste", "este", "iste", "amos", "emos", "imos",
+    "armos", "ermos", "irmos", "avam", "iam", "ados", "adas", "idos", "idas",
+    "ação", "ição", "ções", "eza", "oso", "osa", "ado", "ada", "ido", "ida",
+}, key=len, reverse=True)
+_STEM_MIN_RAIZ = 4
+
+
+def _stem_pt(palavra):
+    p = palavra.lower().strip()
+    for suf in _SUFIXOS_PT:
+        if p.endswith(suf) and len(p) - len(suf) >= _STEM_MIN_RAIZ:
+            return p[: -len(suf)]
+    return p
+
+
 def _classificar_por_palavras(texto):
     texto_lower = texto.lower()
-    texto_lower = re.sub(r'[^\w\s]', ' ', texto_lower)
-    palavras_texto = set(texto_lower.split())
+    texto_lower_norm = re.sub(r'[^\w\s]', ' ', texto_lower)
+    palavras_texto = set(texto_lower_norm.split())
+    stems_texto = {_stem_pt(w) for w in palavras_texto}
     melhor_cat = None
     melhor_peso = 0
     for cat, config in CATEGORIAS.items():
@@ -603,7 +728,8 @@ def _classificar_por_palavras(texto):
                 if p_clean in texto_lower:
                     hits += 1
             else:
-                if p_clean in palavras_texto:
+                stem_kw = _stem_pt(p_clean)
+                if p_clean in palavras_texto or stem_kw in stems_texto:
                     hits += 1
         peso = hits * config["peso"]
         if peso > melhor_peso:
@@ -612,11 +738,32 @@ def _classificar_por_palavras(texto):
     return melhor_cat, melhor_peso
 
 
-def _chamar_ia(system_prompt, user_content, usar_ollama):
+def _chamar_ia(system_prompt, user_content, usar_ollama, max_tokens=None):
     if usar_ollama:
-        return _chamar_ollama(system_prompt, user_content)
-    else:
-        return _chamar_openai(system_prompt, user_content)
+        return _chamar_ollama(system_prompt, user_content, num_predict=max_tokens or 400)
+    return _chamar_openai(system_prompt, user_content, max_tokens=max_tokens or 800)
+
+
+def _extrair_json_objeto(conteudo):
+    """Retorna o primeiro objeto JSON válido encontrado no texto, ou None."""
+    conteudo = conteudo.replace("```json", "").replace("```", "").strip()
+    brace_count = 0
+    json_start = -1
+    for i, c in enumerate(conteudo):
+        if c == '{':
+            if brace_count == 0:
+                json_start = i
+            brace_count += 1
+        elif c == '}' and brace_count > 0:
+            brace_count -= 1
+            if brace_count == 0 and json_start >= 0:
+                try:
+                    dados = json.loads(conteudo[json_start:i + 1])
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(dados, dict):
+                    return dados
+    return None
 
 
 def _parsear_resposta_bruta(conteudo):
@@ -843,8 +990,8 @@ def detectar_highlights_por_audio(picos_audio, transcricao, max_cortes=5,
         inicio = max(0, centro - duracao_max / 2.0)
         fim = centro + duracao_max / 2.0
 
-        if fim - inicio > 90:
-            fim = inicio + 90
+        if fim - inicio > duracao_max:
+            fim = inicio + duracao_max
 
         texto_segmento = _texto_no_intervalo(segmentos, inicio, fim)
         if not texto_segmento:
