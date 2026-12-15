@@ -4,7 +4,13 @@ import sys
 import subprocess
 from config import PASTA_TEMP
 
-YTDLP = [sys.executable, "-m", "yt_dlp"]
+import shutil
+
+# yt-dlp do venv (o do sistema costuma ser antigo). O YouTube exige um runtime
+# JavaScript para liberar os formatos; usa o Node se estiver instalado.
+YTDLP = [sys.executable, "-m", "yt_dlp", "--no-update"]
+if shutil.which("node"):
+    YTDLP += ["--js-runtimes", "node"]
 
 
 def _extrair_video_id(url):
@@ -22,7 +28,7 @@ def _extrair_video_id(url):
 def _obter_titulo(url):
     try:
         result = subprocess.run(
-            ["yt-dlp", "--get-title", "--no-playlist", url],
+            [*YTDLP, "--get-title", "--no-playlist", url],
             capture_output=True, text=True, timeout=30,
         )
         if result.returncode == 0 and result.stdout.strip():
@@ -135,7 +141,7 @@ def baixar_audio_live(url, pasta_saida=None):
     saida_template = os.path.join(pasta_saida, "live_audio.%(ext)s")
 
     cmd = [
-        "yt-dlp",
+        *YTDLP,
         "-f", "bestaudio",
         "-x", "--audio-format", "mp3",
         "--audio-quality", "0",
