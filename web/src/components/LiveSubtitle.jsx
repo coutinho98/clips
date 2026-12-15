@@ -1,22 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
+import { FONT_CSS } from '../subtitleFonts'
 
 const REFERENCE_H = 1920
 
-const FONT_CSS = {
-  'fira-sans':      { css: "'Fira Sans', sans-serif",            weight: 600 },
-  'fira-condensed': { css: "'Fira Sans Condensed', sans-serif",  weight: 700 },
-  'open-sans':      { css: "'Open Sans', sans-serif",            weight: 700 },
-  'montserrat':     { css: "'Montserrat', sans-serif",           weight: 800 },
-  'poppins':        { css: "'Poppins', sans-serif",              weight: 700 },
-  'rubik':          { css: "'Rubik', sans-serif",                weight: 700 },
-  'raleway':        { css: "'Raleway', sans-serif",              weight: 700 },
-  'oswald':         { css: "'Oswald', sans-serif",               weight: 700 },
-  'teko':           { css: "'Teko', sans-serif",                 weight: 700 },
-  'anton':          { css: "'Anton', sans-serif",                weight: 400 },
-  'bebas-neue':     { css: "'Bebas Neue', sans-serif",           weight: 400 },
-  'league-spartan': { css: "'League Spartan', sans-serif",       weight: 700 },
-  'roboto-slab':    { css: "'Roboto Slab', serif",               weight: 700 },
-}
 
 const _S = '0 0 0.08em #000, 0 0.04em 0.1em #000, 0.04em 0.04em 0.06em #000'
 
@@ -205,8 +191,8 @@ export default function LiveSubtitle({ videoRef, segmentos, inicioGlobal, style,
           </span>
           {dragMode && (
             <>
-              <div className="absolute -top-4 left-1/2 -translate-x-1/2 text-[9px] text-accent-light bg-accent/10 px-1.5 py-0.5 rounded whitespace-nowrap pointer-events-none">arraste</div>
-              <div className="absolute -bottom-1.5 -right-1.5 w-3 h-3 bg-accent border-2 border-white rounded-full cursor-nwse-resize shadow-md pointer-events-auto" onMouseDown={handleResize} />
+              <div className="absolute inset-0 rounded-[6px] shadow-[0_0_0_1.5px_var(--c-accent)] bg-[rgb(255_106_77/0.08)] pointer-events-none" />
+              <div className="absolute -bottom-2 -right-2 w-4 h-4 bg-accent rounded-full cursor-nwse-resize shadow-[0_0_0_2px_#fff,0_2px_6px_rgb(0_0_0/0.5)] pointer-events-auto" onMouseDown={handleResize} title="Arraste para mudar o tamanho" />
             </>
           )}
         </div>

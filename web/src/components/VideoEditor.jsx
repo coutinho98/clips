@@ -1,41 +1,34 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
+import { cx } from '../cx'
 import {
-  ArrowLeft, Type, Crop, RotateCcw, Loader2,
-  Palette, ZoomIn, ZoomOut, Maximize, Undo2, Redo2,
-  Play, Pause, SkipBack, SkipForward, Move, MousePointer2,
+  ChevronLeft, ChevronDown, RotateCcw, ZoomIn, ZoomOut, Undo2, Redo2,
+  Play, Pause, StepBack, StepForward, Move, MousePointer2, Check,
+  Palette, Type, Crop,
 } from 'lucide-react'
 import LiveSubtitle from './LiveSubtitle'
 import Timeline from './Timeline'
-
-const SUBTITLE_STYLES = [
-  { value: 'karaoke', label: 'Karaoke' },
-  { value: 'neon', label: 'Neon' },
-  { value: 'pop', label: 'Pop' },
-  { value: 'slide', label: 'Slide' },
-  { value: 'typewriter', label: 'Typewriter' },
-  { value: 'rainbow', label: 'Rainbow' },
-  { value: 'box', label: 'Box' },
-  { value: 'sombra', label: 'Sombra' },
-]
+import { StyleTiles, Section } from './ConfigPanel'
+import { Button, IconButton, Field, Slider, Toggle, ColorSwatch, Rail } from '../ui'
+import { fmtTime } from '../tags'
 
 const FONT_OPTIONS = [
-  { value: 'fira-sans',      label: 'Fira Sans',        css: "'Fira Sans', sans-serif",            weight: 600 },
-  { value: 'fira-condensed', label: 'Fira Condensed',   css: "'Fira Sans Condensed', sans-serif",  weight: 700 },
-  { value: 'open-sans',      label: 'Open Sans',        css: "'Open Sans', sans-serif",            weight: 700 },
-  { value: 'montserrat',     label: 'Montserrat',       css: "'Montserrat', sans-serif",           weight: 800 },
-  { value: 'poppins',        label: 'Poppins',          css: "'Poppins', sans-serif",              weight: 700 },
-  { value: 'rubik',          label: 'Rubik',            css: "'Rubik', sans-serif",                weight: 700 },
-  { value: 'raleway',        label: 'Raleway',          css: "'Raleway', sans-serif",              weight: 700 },
-  { value: 'oswald',         label: 'Oswald',           css: "'Oswald', sans-serif",               weight: 700 },
-  { value: 'teko',           label: 'Teko',             css: "'Teko', sans-serif",                 weight: 700 },
-  { value: 'anton',          label: 'Anton',            css: "'Anton', sans-serif",                weight: 400 },
-  { value: 'bebas-neue',     label: 'Bebas Neue',       css: "'Bebas Neue', sans-serif",           weight: 400 },
-  { value: 'league-spartan', label: 'League Spartan',   css: "'League Spartan', sans-serif",       weight: 700 },
-  { value: 'roboto-slab',    label: 'Roboto Slab',      css: "'Roboto Slab', serif",               weight: 700 },
+  { value: 'fira-sans', label: 'Fira Sans', css: "'Fira Sans', sans-serif", weight: 600 },
+  { value: 'fira-condensed', label: 'Fira Condensed', css: "'Fira Sans Condensed', sans-serif", weight: 700 },
+  { value: 'open-sans', label: 'Open Sans', css: "'Open Sans', sans-serif", weight: 700 },
+  { value: 'montserrat', label: 'Montserrat', css: "'Montserrat', sans-serif", weight: 800 },
+  { value: 'poppins', label: 'Poppins', css: "'Poppins', sans-serif", weight: 700 },
+  { value: 'rubik', label: 'Rubik', css: "'Rubik', sans-serif", weight: 700 },
+  { value: 'raleway', label: 'Raleway', css: "'Raleway', sans-serif", weight: 700 },
+  { value: 'oswald', label: 'Oswald', css: "'Oswald', sans-serif", weight: 700 },
+  { value: 'teko', label: 'Teko', css: "'Teko', sans-serif", weight: 700 },
+  { value: 'anton', label: 'Anton', css: "'Anton', sans-serif", weight: 400 },
+  { value: 'bebas-neue', label: 'Bebas Neue', css: "'Bebas Neue', sans-serif", weight: 400 },
+  { value: 'league-spartan', label: 'League Spartan', css: "'League Spartan', sans-serif", weight: 700 },
+  { value: 'roboto-slab', label: 'Roboto Slab', css: "'Roboto Slab', serif", weight: 700 },
 ]
 
-export default function VideoEditor({ cut, config, onRerender, onClose, processing }) {
-  const [editConfig, setEditConfig] = useState({
+function initialFrom(config) {
+  return {
     font_size: config?.font_size || 52,
     text_margin_bottom: config?.text_margin_bottom || 180,
     subtitle_style: config?.subtitle_style || 'karaoke',
@@ -43,46 +36,93 @@ export default function VideoEditor({ cut, config, onRerender, onClose, processi
     highlight_color: config?.highlight_color || '#FFFF32',
     base_color: config?.base_color || '#B4B4B4',
     crop_vertical: config?.crop_vertical ?? true,
+  }
+}
+
+const TABS = [
+  { value: 'look', label: 'Visual', icon: Palette },
+  { value: 'font', label: 'Fonte', icon: Type },
+  { value: 'frame', label: 'Vídeo', icon: Crop },
+]
+
+const fmtTenths = (t) => {
+  const s = Math.max(0, t || 0)
+  return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}.${Math.floor((s * 10) % 10)}`
+}
+
+function useFolds(storageKey) {
+  const [closed, setClosed] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(storageKey)) || {} } catch { return {} }
   })
-  const [history, setHistory] = useState([])
-  const [historyIdx, setHistoryIdx] = useState(-1)
+  return (id) => ({
+    open: !closed[id],
+    onToggle: () => setClosed(prev => {
+      const next = { ...prev, [id]: !prev[id] }
+      localStorage.setItem(storageKey, JSON.stringify(next))
+      return next
+    }),
+  })
+}
+
+function ToolKey({ label, active, onClick, children }) {
+  return (
+    <Button variant={active ? 'key-accent' : 'key'} size="field" className="!px-0 w-10" aria-label={label} title={label} aria-pressed={active} onClick={onClick}>
+      {children}
+    </Button>
+  )
+}
+
+function FontList({ value, onChange }) {
+  const listRef = useRef(null)
+  useEffect(() => {
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [value])
+  return (
+    <div ref={listRef} role="listbox" aria-label="Fonte da legenda" className="field max-h-[220px] overflow-y-auto rounded-[14px] p-1">
+      {FONT_OPTIONS.map(f => {
+        const on = f.value === value
+        return (
+          <button
+            key={f.value}
+            type="button"
+            role="option"
+            aria-selected={on}
+            onClick={() => onChange(f.value)}
+            className={cx('w-full flex items-center justify-between h-10 px-3 rounded-[10px] text-left transition-colors', on ? 'bg-accent text-accent-ink' : 'text-ink hover:bg-raised')}
+          >
+            <span className="text-[16px] leading-none truncate" style={{ fontFamily: f.css, fontWeight: f.weight }}>{f.label}</span>
+            {on && <Check size={15} className="shrink-0" />}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+export default function VideoEditor({ cut, config, theme, onRerender, onClose, processing }) {
+  const [editConfig, setEditConfig] = useState(() => initialFrom(config))
+  const [history, setHistory] = useState(() => [initialFrom(config)])
+  const [historyIdx, setHistoryIdx] = useState(0)
   const [playbackSpeed, setPlaybackSpeed] = useState(1)
   const [isPlaying, setIsPlaying] = useState(false)
   const [zoom, setZoom] = useState(100)
   const [dragMode, setDragMode] = useState(false)
   const [meta, setMeta] = useState(null)
+  const [tab, setTab] = useState(() => {
+    const t = localStorage.getItem('ft-editor-tab')
+    return TABS.some(x => x.value === t) ? t : 'look'
+  })
+  const [timelineOpen, setTimelineOpen] = useState(() => localStorage.getItem('ft-timeline') !== '0')
+  const fold = useFolds('ft-editor-folds')
   const [videoDuration, setVideoDuration] = useState(0)
-  const [videoSize, setVideoSize] = useState({ w: 0, h: 0 })
   const [currentTime, setCurrentTime] = useState(0)
   const previewVideoRef = useRef(null)
   const timeRafRef = useRef(null)
 
-  const fmtTime = (s) => {
-    if (!s || isNaN(s)) return '0:00'
-    const m = Math.floor(s / 60)
-    const sec = Math.floor(s % 60)
-    return `${m}:${String(sec).padStart(2, '0')}`
-  }
-
-  useEffect(() => {
-    const initial = {
-      font_size: config?.font_size || 52,
-      text_margin_bottom: config?.text_margin_bottom || 180,
-      subtitle_style: config?.subtitle_style || 'karaoke',
-      font_family: config?.font_family || 'fira-sans',
-      highlight_color: config?.highlight_color || '#FFFF32',
-      base_color: config?.base_color || '#B4B4B4',
-      crop_vertical: config?.crop_vertical ?? true,
-    }
-    setEditConfig(initial)
-    setHistory([initial])
-    setHistoryIdx(0)
-  }, [cut?.cut_id])
-
   useEffect(() => {
     if (!cut?.cut_id) return
     fetch(`/api/cut/${encodeURIComponent(cut.cut_id)}`)
-      .then(r => r.ok ? r.json() : null)
+      .then(r => (r.ok ? r.json() : null))
       .then(d => setMeta(d))
       .catch(() => {})
   }, [cut?.cut_id])
@@ -92,7 +132,7 @@ export default function VideoEditor({ cut, config, onRerender, onClose, processi
     function tick() {
       const v = previewVideoRef.current
       if (v) {
-        const sec = Math.floor(v.currentTime)
+        const sec = Math.floor(v.currentTime * 10)
         if (sec !== lastSec) { lastSec = sec; setCurrentTime(v.currentTime) }
       }
       timeRafRef.current = requestAnimationFrame(tick)
@@ -101,284 +141,241 @@ export default function VideoEditor({ cut, config, onRerender, onClose, processi
     return () => cancelAnimationFrame(timeRafRef.current)
   }, [])
 
-  function pushHistory(newConfig) {
-    setHistory(prev => {
-      const next = prev.slice(0, historyIdx + 1)
-      next.push(newConfig)
-      if (next.length > 50) next.shift()
-      return next
-    })
-    setHistoryIdx(prev => Math.min(prev + 1, 49))
-  }
-
   function handleChange(key, value) {
-    const newConfig = { ...editConfig, [key]: value }
-    setEditConfig(newConfig)
-    pushHistory(newConfig)
+    const next = { ...editConfig, [key]: value }
+    setEditConfig(next)
+    setHistory(prev => {
+      const trimmed = prev.slice(0, historyIdx + 1)
+      trimmed.push(next)
+      if (trimmed.length > 50) trimmed.shift()
+      return trimmed
+    })
+    setHistoryIdx(i => Math.min(i + 1, 49))
   }
 
   function handleUndo() {
     if (historyIdx <= 0) return
-    const newIdx = historyIdx - 1
-    setHistoryIdx(newIdx)
-    setEditConfig(history[newIdx])
+    setHistoryIdx(historyIdx - 1)
+    setEditConfig(history[historyIdx - 1])
   }
-
   function handleRedo() {
     if (historyIdx >= history.length - 1) return
-    const newIdx = historyIdx + 1
-    setHistoryIdx(newIdx)
-    setEditConfig(history[newIdx])
+    setHistoryIdx(historyIdx + 1)
+    setEditConfig(history[historyIdx + 1])
   }
 
-  function togglePlayPause() {
+  const togglePlayPause = useCallback(() => {
     const v = previewVideoRef.current
     if (!v) return
-    if (v.paused) { v.play(); setIsPlaying(true) }
-    else { v.pause(); setIsPlaying(false) }
-  }
+    if (v.paused) v.play()
+    else v.pause()
+  }, [])
 
   function stepFrame(direction) {
     const v = previewVideoRef.current
     if (!v) return
     v.pause()
-    setIsPlaying(false)
     v.currentTime = Math.max(0, v.currentTime + direction * (1 / 30))
   }
 
   function cycleSpeed() {
     const speeds = [0.5, 1, 1.5, 2]
-    const idx = speeds.indexOf(playbackSpeed)
-    const next = speeds[(idx + 1) % speeds.length]
+    const next = speeds[(speeds.indexOf(playbackSpeed) + 1) % speeds.length]
     setPlaybackSpeed(next)
     if (previewVideoRef.current) previewVideoRef.current.playbackRate = next
   }
 
+  // Space = play/pause; Ctrl+Z / Ctrl+Shift+Z = undo/redo
+  useEffect(() => {
+    function onKey(e) {
+      const tag = e.target.tagName
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
+      if (e.key === ' ' && !e.target.closest('button')) { e.preventDefault(); togglePlayPause() }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) handleRedo(); else handleUndo()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
   const videoSrc = `/api/cut/${encodeURIComponent(cut.cut_id || cut.arquivo)}/clean`
+  const metaDuration = meta && meta.fim > meta.inicio ? meta.fim - meta.inicio : 0
+  const duration = videoDuration || metaDuration
+  const dirty = historyIdx > 0
+
+  function chooseTab(t) { setTab(t); localStorage.setItem('ft-editor-tab', t) }
+  function toggleTimeline() {
+    setTimelineOpen(v => { localStorage.setItem('ft-timeline', v ? '0' : '1'); return !v })
+  }
 
   return (
-    <div className="bg-bg-tertiary border border-border rounded-xl overflow-hidden flex flex-col h-full min-h-0" style={{ animation: 'slide-in-right 0.25s ease forwards' }}>
-      {/* Header */}
-      <div className="flex items-center justify-between px-3 py-1 border-b border-border shrink-0">
-        <span className="text-[11px] font-semibold text-text truncate">Editor - {cut.titulo}</span>
-        <div className="flex items-center gap-1 shrink-0">
-          <button className="flex items-center justify-center w-7 h-7 rounded-md text-text-secondary hover:text-text hover:bg-bg-hover transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-            onClick={handleUndo} disabled={historyIdx <= 0} title="Desfazer">
-            <Undo2 size={12} />
-          </button>
-          <button className="flex items-center justify-center w-7 h-7 rounded-md text-text-secondary hover:text-text hover:bg-bg-hover transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-            onClick={handleRedo} disabled={historyIdx >= history.length - 1} title="Refazer">
-            <Redo2 size={12} />
-          </button>
-          <button className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-medium transition-all ${dragMode ? 'bg-accent text-white' : 'text-text-secondary hover:text-text hover:bg-bg-hover'}`}
-            onClick={() => setDragMode(v => !v)} title="Modo arrastar legenda">
-            {dragMode ? <Move size={13} /> : <MousePointer2 size={13} />}
-            {dragMode ? 'Arrastar' : 'Selecionar'}
-          </button>
-          <button className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-medium text-text-secondary hover:text-text hover:bg-bg-hover transition-all" onClick={onClose}>
-            <ArrowLeft size={13} /> Voltar
-          </button>
+    <div className="h-full pt-[52px] flex flex-col bg-window">
+      {/* Editor header */}
+      <div className="h-[60px] shrink-0 flex items-center gap-3 px-3">
+        <Button variant="key" size="xs" className="rounded-[10px] !pl-2" onClick={onClose}><ChevronLeft size={16} /> Cortes</Button>
+        <div className="min-w-0 flex items-center gap-2.5 flex-1">
+          <h1 className="text-[15px] font-semibold tracking-[-0.01em] truncate" title={cut.titulo}>{cut.titulo}</h1>
+          <span className="field shrink-0 text-[11.5px] font-semibold text-ink-2 rounded-full px-2 leading-[22px]">9:16</span>
+          {duration > 0 && <span className="field shrink-0 text-[11.5px] font-semibold tnum text-ink-2 rounded-full px-2 leading-[22px]">{fmtTime(duration)}</span>}
+          {dirty && <span className="shrink-0 flex items-center gap-1.5 text-[12.5px] text-ink-3"><span className="w-1.5 h-1.5 rounded-full bg-accent" />Alterações não renderizadas</span>}
         </div>
+        <Button variant="key-accent" size="field" onClick={() => onRerender(editConfig)} loading={processing}>
+          {!processing && <RotateCcw size={15} />} {processing ? 'Renderizando' : 'Re-renderizar'}
+        </Button>
       </div>
 
-      {/* Body */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Left: preview + timeline */}
-        <div className="flex flex-col flex-1 min-w-0 min-h-0">
-          {/* Preview area */}
-          <div className="relative flex flex-1 min-h-0 items-center justify-center bg-bg-secondary overflow-hidden">
-            {/* Video preview - fits within container */}
-            <div className="flex items-center justify-center w-full h-full" style={{ transform: `scale(${zoom / 100})` }}>
-              <div className="relative h-full max-h-full overflow-hidden rounded-md" style={{ aspectRatio: '9 / 16' }}>
-                <video
-                  ref={previewVideoRef}
-                  src={videoSrc}
-                  className="absolute inset-0 w-full h-full object-cover rounded-md shadow-2xl z-10"
-                  playsInline
-                  crossOrigin="anonymous"
-                  onPlay={() => setIsPlaying(true)}
-                  onPause={() => setIsPlaying(false)}
-                  onEnded={() => setIsPlaying(false)}
-                  onLoadedMetadata={(e) => {
-                    setVideoDuration(e.target.duration)
-                    setVideoSize({ w: e.target.videoWidth, h: e.target.videoHeight })
-                  }}
-                />
-                {meta?.segmentos && (
-                  <LiveSubtitle
-                    videoRef={previewVideoRef}
-                    segmentos={meta.segmentos}
-                    inicioGlobal={meta.inicio || 0}
-                    style={editConfig.subtitle_style}
-                    fontFamily={editConfig.font_family}
-                    fontSize={editConfig.font_size}
-                    marginBottom={editConfig.text_margin_bottom}
-                    highlightColor={editConfig.highlight_color}
-                    baseColor={editConfig.base_color}
-                    onDrag={(y) => handleChange('text_margin_bottom', y)}
-                    onResize={(s) => handleChange('font_size', s)}
-                    dragMode={dragMode}
+      <div className="flex-1 min-h-0 flex flex-col gap-3 px-3 pb-3">
+        <div className="flex-1 min-h-0 flex gap-3">
+          {/* Inspector */}
+          <aside aria-label="Propriedades da legenda" className="w-[316px] shrink-0 min-h-0 flex flex-col gap-3">
+            <Rail options={TABS} value={tab} onChange={chooseTab} label="Propriedades" idPrefix="ed" />
+            <div
+              key={tab}
+              role="tabpanel"
+              id={`ed-panel-${tab}`}
+              aria-labelledby={`ed-tab-${tab}`}
+              className="flex-1 min-h-0 overflow-y-auto bg-surface rounded-[18px] shadow-[0_0_0_0.5px_var(--c-line)] anim-rise"
+            >
+              {tab === 'look' && (
+                <>
+                  <Section first title="Estilo" {...fold('style')}>
+                    <StyleTiles value={editConfig.subtitle_style} onChange={(v) => handleChange('subtitle_style', v)} highlight={editConfig.highlight_color} base={editConfig.base_color} fontFamily={editConfig.font_family} poster={`/api/cuts/${encodeURIComponent(cut.arquivo)}/thumb`} />
+                  </Section>
+                  <Section title="Cores" {...fold('colors')}>
+                    <div className="grid grid-cols-2 gap-2">
+                      <ColorSwatch label="Destaque" value={editConfig.highlight_color} onChange={(v) => handleChange('highlight_color', v)} />
+                      <ColorSwatch label="Base" value={editConfig.base_color} onChange={(v) => handleChange('base_color', v)} />
+                    </div>
+                  </Section>
+                </>
+              )}
+              {tab === 'font' && (
+                <>
+                  <Section first title="Família" {...fold('family')}>
+                    <FontList value={editConfig.font_family} onChange={(v) => handleChange('font_family', v)} />
+                  </Section>
+                  <Section title="Tamanho e posição" {...fold('size')}>
+                    <Field label="Tamanho" hint="px">
+                      <Slider label="Tamanho da fonte" min={16} max={120} value={editConfig.font_size} onChange={(v) => handleChange('font_size', v)} />
+                    </Field>
+                    <Field label="Distância da base" hint="px">
+                      <Slider label="Distância da base" min={20} max={800} value={editConfig.text_margin_bottom} onChange={(v) => handleChange('text_margin_bottom', v)} />
+                    </Field>
+                  </Section>
+                </>
+              )}
+              {tab === 'frame' && (
+                <Section first title="Enquadramento" {...fold('frame')}>
+                  <Field inline label="Recorte vertical 9:16" htmlFor="ed-crop">
+                    <Toggle id="ed-crop" checked={editConfig.crop_vertical} onChange={(v) => handleChange('crop_vertical', v)} />
+                  </Field>
+                  <p className="text-[12.5px] leading-snug text-ink-3">Segue o rosto de quem fala para manter o enquadramento vertical.</p>
+                </Section>
+              )}
+            </div>
+          </aside>
+
+          {/* Stage */}
+          <section aria-label="Prévia" className="relative flex-1 min-w-0 rounded-[22px] bg-surface overflow-hidden shadow-[0_0_0_0.5px_var(--c-line)]">
+            <div className="stage-dots absolute inset-0 pointer-events-none" />
+            <div className="absolute inset-0 flex items-center justify-center p-6 pb-16">
+              <div className="h-full max-h-full flex items-center justify-center transition-transform duration-200 ease-out" style={{ transform: `scale(${zoom / 100})` }}>
+                <div className="relative h-full overflow-hidden rounded-[14px] bg-black pop" style={{ aspectRatio: '9 / 16' }}>
+                  <video
+                    ref={previewVideoRef}
+                    src={videoSrc}
+                    className="absolute inset-0 w-full h-full object-cover z-10"
+                    playsInline
+                    crossOrigin="anonymous"
+                    onClick={togglePlayPause}
+                    onPlay={() => setIsPlaying(true)}
+                    onPause={() => setIsPlaying(false)}
+                    onEnded={() => setIsPlaying(false)}
+                    onLoadedMetadata={(e) => setVideoDuration(e.target.duration)}
                   />
-                )}
+                  {meta?.segmentos && (
+                    <LiveSubtitle
+                      videoRef={previewVideoRef}
+                      segmentos={meta.segmentos}
+                      inicioGlobal={meta.inicio || 0}
+                      style={editConfig.subtitle_style}
+                      fontFamily={editConfig.font_family}
+                      fontSize={editConfig.font_size}
+                      marginBottom={editConfig.text_margin_bottom}
+                      highlightColor={editConfig.highlight_color}
+                      baseColor={editConfig.base_color}
+                      onDrag={(y) => handleChange('text_margin_bottom', y)}
+                      onResize={(s) => handleChange('font_size', s)}
+                      dragMode={dragMode}
+                    />
+                  )}
+                </div>
               </div>
             </div>
-          </div>
 
-          {/* Transport bar */}
-          <div className="shrink-0 flex items-center justify-between px-3 py-1.5 bg-bg-tertiary border-y border-border gap-3">
-            {/* Left: time display */}
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="text-[11px] font-mono font-semibold text-text tabular-nums">{fmtTime(currentTime)}</span>
-              <span className="text-[11px] font-mono text-text-muted tabular-nums">/ {fmtTime(videoDuration)}</span>
+            {/* Floating zoom */}
+            <div className="absolute left-4 bottom-4 z-20 field rounded-[12px] flex items-center h-10 px-1">
+              <IconButton size={32} label="Diminuir zoom" onClick={() => setZoom(z => Math.max(50, z - 25))}><ZoomOut size={16} /></IconButton>
+              <button onClick={() => setZoom(100)} title="Zoom 100%" className="w-12 text-center text-[12.5px] font-semibold tnum text-ink-2 hover:text-ink">{zoom}%</button>
+              <IconButton size={32} label="Aumentar zoom" onClick={() => setZoom(z => Math.min(200, z + 25))}><ZoomIn size={16} /></IconButton>
             </div>
-
-            {/* Center: playback controls */}
-            <div className="flex items-center gap-1">
-              <button className="flex items-center justify-center w-7 h-7 rounded-md text-text-secondary hover:text-text hover:bg-bg-hover transition-all" onClick={() => stepFrame(-1)} title="Frame anterior">
-                <SkipBack size={14} />
-              </button>
-              <button className="flex items-center justify-center w-9 h-9 rounded-full bg-accent text-white hover:bg-accent-hover transition-all shadow-md" onClick={togglePlayPause} title={isPlaying ? 'Pausar' : 'Reproduzir'}>
-                {isPlaying ? <Pause size={16} /> : <Play size={16} />}
-              </button>
-              <button className="flex items-center justify-center w-7 h-7 rounded-md text-text-secondary hover:text-text hover:bg-bg-hover transition-all" onClick={() => stepFrame(1)} title="Proximo frame">
-                <SkipForward size={14} />
-              </button>
-              <button className="px-2 py-1 ml-1 text-[10px] font-semibold text-text-secondary hover:text-text hover:bg-bg-hover rounded transition-all tabular-nums" onClick={cycleSpeed} title="Velocidade">
-                {playbackSpeed}x
-              </button>
-            </div>
-
-            {/* Right: zoom controls */}
-            <div className="flex items-center gap-0.5 shrink-0">
-              <button className="flex items-center justify-center w-6 h-6 rounded text-text-muted hover:text-text hover:bg-bg-hover transition-all" onClick={() => setZoom(z => Math.max(50, z - 25))} title="Diminuir zoom">
-                <ZoomOut size={13} />
-              </button>
-              <span className="text-[10px] text-text-muted w-8 text-center tabular-nums">{zoom}%</span>
-              <button className="flex items-center justify-center w-6 h-6 rounded text-text-muted hover:text-text hover:bg-bg-hover transition-all" onClick={() => setZoom(z => Math.min(200, z + 25))} title="Aumentar zoom">
-                <ZoomIn size={13} />
-              </button>
-              <button className="flex items-center justify-center w-6 h-6 rounded text-text-muted hover:text-text hover:bg-bg-hover transition-all" onClick={() => setZoom(100)} title="Reset zoom">
-                <Maximize size={12} />
-              </button>
-            </div>
-          </div>
-
-          <Timeline
-            videoRef={previewVideoRef}
-            duration={videoDuration}
-            segmentos={meta?.segmentos || []}
-            inicioGlobal={meta?.inicio || 0}
-          />
+            {dragMode && (
+              <div className="absolute left-1/2 top-4 -translate-x-1/2 z-20 glass pop rounded-full h-9 px-4 flex items-center gap-2 text-[12.5px] text-ink anim-sheet whitespace-nowrap">
+                <Move size={14} className="text-accent-text" /> Arraste a legenda no vídeo; puxe o canto para mudar o tamanho
+              </div>
+            )}
+          </section>
         </div>
 
-        {/* Right: controls sidebar */}
-        <div className="w-[180px] shrink-0 border-l border-border flex flex-col overflow-hidden bg-bg-secondary">
-          <div className="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-2">
-            <div>
-              <label className="flex items-center gap-1.5 text-[11px] font-medium text-text-secondary mb-1.5">
-                <Type size={11} className="text-text-muted" /> Estilo da Legenda
-              </label>
-              <div className="grid grid-cols-4 gap-1">
-                {SUBTITLE_STYLES.map(s => (
-                  <button
-                    key={s.value}
-                    className={`px-1 py-1.5 rounded text-[9px] font-medium transition-all border ${editConfig.subtitle_style === s.value ? 'border-accent bg-accent/10 text-accent-light' : 'border-border text-text-secondary hover:border-border-light hover:text-text'}`}
-                    onClick={() => handleChange('subtitle_style', s.value)}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
+        {/* Timeline card */}
+        <section aria-label="Linha do tempo" className="shrink-0 rounded-[22px] bg-surface shadow-[0_0_0_0.5px_var(--c-line)] overflow-hidden">
+          <div className={cx('grid grid-cols-[1fr_auto_1fr] items-center h-[68px] px-4', timelineOpen && 'shadow-[inset_0_-0.5px_0_var(--c-line)]')}>
+            <div className="flex items-center gap-2">
+              <ToolKey label="Selecionar" active={!dragMode} onClick={() => setDragMode(false)}><MousePointer2 size={17} /></ToolKey>
+              <ToolKey label="Mover legenda" active={dragMode} onClick={() => setDragMode(true)}><Move size={17} /></ToolKey>
             </div>
-
-            <div>
-              <label className="flex items-center gap-1.5 text-[11px] font-medium text-text-secondary mb-1.5">
-                <Type size={11} className="text-text-muted" /> Fonte
-              </label>
-              <select
-                className="w-full px-2 py-1.5 bg-bg-elevated border border-border rounded text-[11px] text-text outline-none focus:border-accent cursor-pointer"
-                value={editConfig.font_family}
-                onChange={(e) => handleChange('font_family', e.target.value)}
+            <div className="flex items-center gap-2">
+              <span className="w-16 text-right text-[15px] font-semibold tnum">{fmtTenths(currentTime)}</span>
+              <IconButton size={34} label="Quadro anterior" onClick={() => stepFrame(-1)}><StepBack size={18} /></IconButton>
+              <button
+                onClick={togglePlayPause}
+                aria-label={isPlaying ? 'Pausar (Espaço)' : 'Reproduzir (Espaço)'}
+                title={isPlaying ? 'Pausar (Espaço)' : 'Reproduzir (Espaço)'}
+                className="w-12 h-12 rounded-full bg-ink text-window flex items-center justify-center active:scale-95 transition-transform duration-150 shadow-[0_2px_0_var(--c-key-edge),0_8px_18px_-8px_rgb(0_0_0/0.6)]"
               >
-                {FONT_OPTIONS.map(f => (
-                  <option key={f.value} value={f.value} style={{ fontFamily: f.css, fontWeight: f.weight }}>
-                    {f.label}
-                  </option>
-                ))}
-              </select>
+                {isPlaying ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" className="translate-x-0.5" />}
+              </button>
+              <IconButton size={34} label="Próximo quadro" onClick={() => stepFrame(1)}><StepForward size={18} /></IconButton>
+              <span className="w-16 text-[15px] font-semibold tnum text-ink-3">{fmtTenths(duration)}</span>
             </div>
-
-            <div>
-              <label className="flex items-center gap-1.5 text-[11px] font-medium text-text-secondary mb-1.5">
-                <Type size={11} className="text-text-muted" /> Tamanho da Fonte
-              </label>
-              <div className="flex items-center gap-2">
-                <input type="range" className="flex-1 cursor-pointer accent-accent" min={16} max={120} value={editConfig.font_size}
-                  onChange={(e) => handleChange('font_size', parseInt(e.target.value))} />
-                <input type="number" className="w-12 px-1 py-0.5 bg-bg-elevated border border-border rounded text-[11px] text-text text-center outline-none focus:border-accent min-w-0"
-                  min={16} max={120} value={editConfig.font_size}
-                  onChange={(e) => handleChange('font_size', Math.max(16, Math.min(120, parseInt(e.target.value) || 16)))} />
-              </div>
-            </div>
-
-            <div>
-              <label className="text-[11px] font-medium text-text-secondary mb-1.5">Posicao Vertical</label>
-              <div className="flex items-center gap-2">
-                <input type="range" className="flex-1 cursor-pointer accent-accent" min={20} max={800} value={editConfig.text_margin_bottom}
-                  onChange={(e) => handleChange('text_margin_bottom', parseInt(e.target.value))} />
-                <input type="number" className="w-12 px-1 py-0.5 bg-bg-elevated border border-border rounded text-[11px] text-text text-center outline-none focus:border-accent min-w-0"
-                  min={20} max={800} value={editConfig.text_margin_bottom}
-                  onChange={(e) => handleChange('text_margin_bottom', Math.max(20, Math.min(800, parseInt(e.target.value) || 20)))} />
-              </div>
-              {!dragMode && (
-                <div className="text-[10px] text-text-muted mt-1">Ative o modo arrastar para mover a legenda direto no video</div>
-              )}
-            </div>
-
-            <div>
-              <label className="flex items-center gap-1.5 text-[11px] font-medium text-text-secondary mb-1.5">
-                <Palette size={11} className="text-text-muted" /> Cores
-              </label>
-              <div className="flex gap-3">
-                <div className="flex flex-col items-center gap-1">
-                  <div className="w-8 h-8 rounded-md border border-border-light overflow-hidden cursor-pointer">
-                    <input type="color" value={editConfig.highlight_color} className="w-10 h-10 -m-1 cursor-pointer"
-                      onChange={(e) => handleChange('highlight_color', e.target.value)} />
-                  </div>
-                  <span className="text-[9px] text-text-muted">Destaque</span>
-                </div>
-                <div className="flex flex-col items-center gap-1">
-                  <div className="w-8 h-8 rounded-md border border-border-light overflow-hidden cursor-pointer">
-                    <input type="color" value={editConfig.base_color} className="w-10 h-10 -m-1 cursor-pointer"
-                      onChange={(e) => handleChange('base_color', e.target.value)} />
-                  </div>
-                  <span className="text-[9px] text-text-muted">Base</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between">
-              <label className="flex items-center gap-1.5 text-[11px] font-medium text-text-secondary">
-                <Crop size={11} className="text-text-muted" /> Crop 9:16
-              </label>
-              <div className={`w-8 h-4 rounded-full cursor-pointer transition-all ${editConfig.crop_vertical ? 'bg-accent' : 'bg-bg-elevated border border-border'}`}
-                onClick={() => handleChange('crop_vertical', !editConfig.crop_vertical)}>
-                <div className={`w-3 h-3 bg-white rounded-full m-0.5 transition-transform ${editConfig.crop_vertical ? 'translate-x-4' : ''}`} />
-              </div>
+            <div className="flex items-center justify-end gap-1">
+              <IconButton size={34} label="Desfazer (Ctrl Z)" onClick={handleUndo} disabled={historyIdx <= 0}><Undo2 size={17} /></IconButton>
+              <IconButton size={34} label="Refazer (Ctrl Shift Z)" onClick={handleRedo} disabled={historyIdx >= history.length - 1}><Redo2 size={17} /></IconButton>
+              <button onClick={cycleSpeed} title="Velocidade de reprodução" className="field h-8 px-3 ml-1 rounded-full text-[12.5px] font-semibold tnum text-ink-2 hover:text-ink transition-colors">
+                {playbackSpeed}×
+              </button>
+              <span className="w-px h-6 bg-line-2 mx-2" />
+              <IconButton size={34} label={timelineOpen ? 'Recolher linha do tempo' : 'Mostrar linha do tempo'} aria-expanded={timelineOpen} onClick={toggleTimeline}>
+                <ChevronDown size={18} className={cx('transition-transform duration-300 ease-[var(--ease-spring)]', !timelineOpen && 'rotate-180')} />
+              </IconButton>
             </div>
           </div>
-
-          <div className="p-2 border-t border-border shrink-0">
-            <button className="flex items-center justify-center gap-1.5 w-full px-3 py-1.5 bg-accent text-white rounded-md text-[11px] font-medium hover:bg-accent-hover transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-              onClick={() => onRerender(editConfig)} disabled={processing}>
-              {processing ? (
-                <><Loader2 size={14} className="animate-spin" /> Renderizando...</>
-              ) : (
-                <><RotateCcw size={14} /> Re-renderizar</>
-              )}
-            </button>
+          <div className="grid transition-[grid-template-rows] duration-500 ease-[cubic-bezier(0.32,0.72,0,1)]" style={{ gridTemplateRows: timelineOpen ? '1fr' : '0fr' }} inert={!timelineOpen}>
+            <div className="min-h-0 overflow-hidden">
+              <Timeline
+                videoRef={previewVideoRef}
+                videoSrc={videoSrc}
+                duration={duration}
+                segmentos={meta?.segmentos || []}
+                inicioGlobal={meta?.inicio || 0}
+                theme={theme}
+                currentTime={currentTime}
+              />
+            </div>
           </div>
-        </div>
+        </section>
       </div>
     </div>
   )
