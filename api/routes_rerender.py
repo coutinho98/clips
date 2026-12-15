@@ -298,7 +298,8 @@ def _generate_clean_cut(video_origem, inicio, fim, output_path, meta):
     ]
 
     print(f"  [CLEAN] Generating clean cut: {output_path}")
-    proc = sp.run(cmd, capture_output=True, text=True, timeout=120)
+    from modules.gpu_decode import rodar_ffmpeg
+    proc = rodar_ffmpeg(cmd, str(video_origem), capture_output=True, text=True, timeout=120)
     if proc.returncode != 0:
         print(f"  [CLEAN] ffmpeg error: {proc.stderr[-300:]}")
 

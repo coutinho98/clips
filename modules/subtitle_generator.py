@@ -1,6 +1,7 @@
 import os
 import re
 import subprocess
+from modules.gpu_decode import rodar_ffmpeg
 from pathlib import Path
 from config import RESOLUCAO, PASTA_TEMP, PASTA_OUTPUT, get_watermark
 
@@ -444,51 +445,50 @@ def gerar_video_com_legendas(caminho_video, segmentos, inicio_seg, fim_seg,
             vf_parts.append(f"scale={video_w}:{video_h}")
 
     escaped_ass = ass_path.replace("'", "'\\''").replace(":", "\\:")
-    clean_vf_parts = list(vf_parts)
-    vf_parts.append(f"ass='{escaped_ass}'")
-
     duracao_corte = fim_seg - inicio_seg
-    if fade_transition > 0:
-        vf_parts.append(f"fade=t=in:st=0:d={fade_transition}")
-        vf_parts.append(f"fade=t=out:st={duracao_corte - fade_transition}:d={fade_transition}")
 
-    vf = ",".join(vf_parts)
+    # Vídeo final (legenda, fades, marca d'água) e prévia limpa de 540p para o
+    # editor saem do MESMO ffmpeg: o trecho é decodificado uma vez só.
+    base = ",".join(vf_parts) if vf_parts else "null"
+    final_parts = [f"ass='{escaped_ass}'"]
+    if fade_transition > 0:
+        final_parts.append(f"fade=t=in:st=0:d={fade_transition}")
+        final_parts.append(f"fade=t=out:st={duracao_corte - fade_transition}:d={fade_transition}")
+
+    fc = f"[0:v]{base},split=2[cru][prev_src];[cru]{','.join(final_parts)}"
+    wm = get_watermark()
+    if wm:
+        fc += "[base];[1:v]scale={size}:-1,format=rgba,colorchannelmixer=aa={op}[wm];[base][wm]overlay={pos}[vout]".format(
+            size=wm["size"], op=wm["opacity"], pos=wm["pos"])
+    else:
+        fc += "[vout]"
+    fc += ";[prev_src]scale=540:960[prev]"
 
     af = "loudnorm=I=-14:TP=-1.5:LRA=11"
     if fade_transition > 0:
         af += f",afade=t=in:st=0:d={fade_transition}"
         af += f",afade=t=out:st={duracao_corte - fade_transition}:d={fade_transition}"
 
-    cmd = [
-        "ffmpeg", "-y",
-        "-ss", str(inicio_seg),
-        "-to", str(fim_seg),
-        "-i", caminho_video,
-    ]
-
-    wm = get_watermark()
+    clean_path = os.path.join(PASTA_TEMP, f"clean_{nome_arquivo}.mp4")
+    cmd = ["ffmpeg", "-y", "-ss", str(inicio_seg), "-to", str(fim_seg), "-i", caminho_video]
     if wm:
         cmd.extend(["-i", wm["path"]])
-        fc = f"[0:v]{vf}[base]"
-        fc += f";[1:v]scale={wm['size']}:-1,format=rgba,colorchannelmixer=aa={wm['opacity']}[wm]"
-        fc += f";[base][wm]overlay={wm['pos']}[vout]"
-        cmd.extend(["-filter_complex", fc, "-map", "[vout]", "-map", "0:a?"])
-    else:
-        cmd.extend(["-vf", vf])
-
     cmd.extend([
+        "-filter_complex", fc,
+        "-map", "[vout]", "-map", "0:a?",
         "-af", af,
-        "-c:v", "h264_nvenc",
-        "-preset", "p4",
-        "-cq", "23",
-        "-c:a", "aac",
-        "-b:a", "192k",
+        "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23",
+        "-c:a", "aac", "-b:a", "192k",
         "-movflags", "+faststart",
         caminho_saida,
+        "-map", "[prev]", "-an",
+        "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "28",
+        "-movflags", "+faststart",
+        clean_path,
     ])
 
-    print(f"  Encodando vídeo com legendas...")
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    print(f"  Encodando vídeo com legendas (+ preview 540p)...")
+    proc = rodar_ffmpeg(cmd, caminho_video, capture_output=True, text=True, timeout=600)
     if proc.returncode != 0:
         print(f"  [ERRO] ffmpeg: {proc.stderr[-500:]}")
         return None
@@ -498,28 +498,6 @@ def gerar_video_com_legendas(caminho_video, segmentos, inicio_seg, fim_seg,
 
     tamanho_mb = os.path.getsize(caminho_saida) / (1024 * 1024)
     print(f"  Vídeo salvo: {caminho_saida} ({tamanho_mb:.1f} MB)")
-
-    try:
-        clean_vf_parts.append("scale=540:960")
-        clean_vf = ",".join(clean_vf_parts)
-        clean_path = os.path.join(PASTA_TEMP, f"clean_{nome_arquivo}.mp4")
-        clean_cmd = [
-            "ffmpeg", "-y",
-            "-ss", str(inicio_seg),
-            "-to", str(fim_seg),
-            "-i", caminho_video,
-            "-vf", clean_vf,
-            "-an",
-            "-c:v", "h264_nvenc",
-            "-preset", "p4",
-            "-cq", "28",
-            "-movflags", "+faststart",
-            clean_path,
-        ]
-        print("  Gerando preview limpo (540p)...")
-        subprocess.run(clean_cmd, capture_output=True, text=True, timeout=120)
-    except Exception as e:
-        print(f"  [CLEAN PREVIEW] Erro: {e}")
 
     return caminho_saida
 
