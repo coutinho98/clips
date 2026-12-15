@@ -119,18 +119,21 @@ def _list_cuts_sync():
 
 
 def _find_cut_file(filename: str) -> Path | None:
+    # Só nomes simples de arquivo: nada de "..", barras ou arquivos ocultos.
+    if not filename or filename != Path(filename).name or filename.startswith("."):
+        return None
     filepath = PASTA_OUTPUT / filename
-    if filepath.exists():
+    if filepath.is_file():
         return filepath
     for d in PASTA_OUTPUT.iterdir():
         if d.is_dir():
             candidate = d / filename
-            if candidate.exists():
+            if candidate.is_file():
                 return candidate
             for sub in d.iterdir():
                 if sub.is_dir():
                     candidate = sub / filename
-                    if candidate.exists():
+                    if candidate.is_file():
                         return candidate
     return None
 
@@ -168,7 +171,7 @@ async def get_cut_thumb(filename: str):
 async def download_cut(filename: str):
     filepath = _find_cut_file(filename)
     if not filepath:
-        return {"error": "not found"}
+        return JSONResponse({"error": "not found"}, status_code=404)
     return FileResponse(
         str(filepath),
         media_type="video/mp4",
@@ -179,7 +182,7 @@ async def download_cut(filename: str):
 async def download_cut_file(filename: str):
     filepath = _find_cut_file(filename)
     if not filepath:
-        return {"error": "not found"}
+        return JSONResponse({"error": "not found"}, status_code=404)
     return FileResponse(
         str(filepath),
         media_type="video/mp4",

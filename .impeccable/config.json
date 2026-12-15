@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-12-15T03:36:49.236Z",
+        "reason": "Claude decided: brief pins mtioon.com's language (Inter body); Operate-mode UI face, display voice is Archivo"
+      }
+    ]
+  }
+}

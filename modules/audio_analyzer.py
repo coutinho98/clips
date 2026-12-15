@@ -168,14 +168,16 @@ def detectar_momentos_interessantes(caminho_audio, duracao_corte_min=30, duracao
     momentos = []
     for pico in picos:
         centro = (pico["inicio_seg"] + pico["fim_seg"]) / 2.0
-        inicio = max(0, centro - duracao_corte_max / 2.0)
-        fim = centro + duracao_corte_max / 2.0
+        dur = duracao_corte_min + (duracao_corte_max - duracao_corte_min) * 0.5
+        inicio = max(0, centro - dur * 0.75)
+        fim = inicio + dur
 
         momentos.append({
             "inicio_seg": inicio,
             "fim_seg": fim,
             "score": pico["energia_relacionada"],
             "tipo": "audio_peak",
+            "payoff_seg": centro,
         })
 
     momentos = _remover_sobreposicao(momentos, distancia_minima=duracao_corte_min)
@@ -188,12 +190,17 @@ def _remover_sobreposicao(momentos, distancia_minima=30):
     if not momentos:
         return momentos
 
-    momentos.sort(key=lambda x: x["inicio_seg"])
+    momentos.sort(key=lambda x: x.get("score", 0), reverse=True)
 
-    resultado = [momentos[0]]
-    for m in momentos[1:]:
-        ultimo = resultado[-1]
-        if m["inicio_seg"] - ultimo["inicio_seg"] >= distancia_minima:
+    resultado = []
+    for m in momentos:
+        sobreposto = False
+        for r in resultado:
+            overlap = min(m["fim_seg"], r["fim_seg"]) - max(m["inicio_seg"], r["inicio_seg"])
+            if overlap > distancia_minima * 0.5:
+                sobreposto = True
+                break
+        if not sobreposto:
             resultado.append(m)
 
     return resultado

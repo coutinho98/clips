@@ -4,7 +4,7 @@ Demo de Deteccao Visual — mostra como o sistema "ve" pessoas e rostos no video
 Desenha bounding boxes com tracking de IDs (Person #1, #2, ...) e deteccao de rostos.
 
 Uso:
-    python demo_deteccao.py <video_entrada> [video_saida]
+    python scripts/demo_deteccao.py <video_entrada> [video_saida]
 """
 
 import sys

@@ -1,7 +1,13 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
-import { Search, Film, Scissors, MonitorPlay, PanelLeft, Keyboard } from 'lucide-react'
+import { cx } from '../cx'
+import { Search, Film, Scissors, MonitorPlay, PanelLeft, Keyboard, Sun, Moon, RefreshCw, RotateCcw } from 'lucide-react'
+import { Sheet, Kbd } from '../ui'
+import { fmtTime } from '../tags'
 
-export default function CommandPalette({ cuts, onNavigate, onEditCut, onToggleSidebar, onShowShortcuts, onClose }) {
+export default function CommandPalette({
+  cuts, theme, hasEditor, onNavigate, onEditCut, onToggleSidebar, onShowShortcuts,
+  onToggleTheme, onReloadConfig, onResetConfig, onClose,
+}) {
   const [query, setQuery] = useState('')
   const [selectedIdx, setSelectedIdx] = useState(0)
   const inputRef = useRef(null)
@@ -10,74 +16,96 @@ export default function CommandPalette({ cuts, onNavigate, onEditCut, onToggleSi
   useEffect(() => { inputRef.current?.focus() }, [])
 
   const commands = useMemo(() => {
-    const nav = [
-      { id: 'nav-import', group: 'Navegar', label: 'Ir para Importar', icon: Film, hint: '1', action: () => onNavigate('import') },
-      { id: 'nav-cuts', group: 'Navegar', label: 'Ir para Cortes', icon: Scissors, hint: '2', action: () => onNavigate('cuts') },
-      { id: 'nav-editor', group: 'Navegar', label: 'Ir para Editor', icon: MonitorPlay, hint: '3', action: () => onNavigate('editor') },
-      { id: 'act-sidebar', group: 'Acoes', label: 'Toggle Sidebar', icon: PanelLeft, hint: 'B', action: onToggleSidebar },
-      { id: 'act-shortcuts', group: 'Acoes', label: 'Ver Atalhos', icon: Keyboard, hint: 'Ctrl /', action: onShowShortcuts },
+    const base = [
+      { id: 'nav-import', group: 'Ir para', label: 'Importar', icon: Film, hint: '1', action: () => onNavigate('import') },
+      { id: 'nav-cuts', group: 'Ir para', label: 'Cortes', icon: Scissors, hint: '2', action: () => onNavigate('cuts') },
+      ...(hasEditor ? [{ id: 'nav-editor', group: 'Ir para', label: 'Editor', icon: MonitorPlay, hint: '3', action: () => onNavigate('editor') }] : []),
+      { id: 'act-theme', group: 'Ações', label: theme === 'dark' ? 'Usar tema claro' : 'Usar tema escuro', icon: theme === 'dark' ? Sun : Moon, action: onToggleTheme },
+      { id: 'act-sidebar', group: 'Ações', label: 'Mostrar ou esconder ajustes', icon: PanelLeft, hint: 'B', action: onToggleSidebar },
+      { id: 'act-reload', group: 'Ações', label: 'Recarregar ajustes do servidor', icon: RefreshCw, action: onReloadConfig },
+      { id: 'act-reset', group: 'Ações', label: 'Restaurar ajustes padrão', icon: RotateCcw, action: onResetConfig },
+      { id: 'act-shortcuts', group: 'Ações', label: 'Atalhos de teclado', icon: Keyboard, hint: 'Ctrl /', action: onShowShortcuts },
     ]
-    const cutResults = query
-      ? cuts.filter(c => (c.titulo || '').toLowerCase().includes(query.toLowerCase())).slice(0, 6).map(c => ({
-          id: `cut-${c.arquivo}`, group: 'Cortes', label: c.titulo || c.arquivo, icon: Film,
-          hint: c.duracao ? `${Math.round(c.duracao)}s` : '', action: () => onEditCut(c),
-        })) : []
-    return [...nav, ...cutResults]
-  }, [query, cuts, onNavigate, onEditCut, onToggleSidebar, onShowShortcuts])
+    const q = query.toLowerCase()
+    const cutResults = q
+      ? cuts.filter(c => (c.titulo || '').toLowerCase().includes(q)).slice(0, 8).map(c => ({
+          id: `cut-${c.arquivo}`, group: 'Cortes', label: c.titulo || c.arquivo, thumb: `/api/cuts/${encodeURIComponent(c.arquivo)}/thumb`,
+          hint: c.duracao ? fmtTime(c.duracao) : '', action: () => onEditCut(c),
+        }))
+      : []
+    return [...(q ? base.filter(c => c.label.toLowerCase().includes(q)) : base), ...cutResults]
+  }, [query, cuts, theme, hasEditor, onNavigate, onEditCut, onToggleSidebar, onShowShortcuts, onToggleTheme, onReloadConfig, onResetConfig])
 
-  const filtered = query ? commands.filter(c => c.label.toLowerCase().includes(query.toLowerCase())) : commands
-  useEffect(() => { setSelectedIdx(0) }, [query])
+  function onKeyDown(e) {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setSelectedIdx(i => Math.min(i + 1, commands.length - 1)) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setSelectedIdx(i => Math.max(i - 1, 0)) }
+    else if (e.key === 'Enter') { e.preventDefault(); commands[selectedIdx]?.action() }
+  }
+
   useEffect(() => {
-    function handleKey(e) {
-      if (e.key === 'ArrowDown') { e.preventDefault(); setSelectedIdx(i => Math.min(i + 1, filtered.length - 1)) }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); setSelectedIdx(i => Math.max(i - 1, 0)) }
-      else if (e.key === 'Enter') { e.preventDefault(); filtered[selectedIdx]?.action() }
-    }
-    window.addEventListener('keydown', handleKey)
-    return () => window.removeEventListener('keydown', handleKey)
-  }, [filtered, selectedIdx])
-  useEffect(() => { resultsRef.current?.querySelector(`[data-idx="${selectedIdx}"]`)?.scrollIntoView({ block: 'nearest' }) }, [selectedIdx])
+    resultsRef.current?.querySelector(`[data-idx="${selectedIdx}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [selectedIdx])
 
-  const groups = {}
-  filtered.forEach(c => { if (!groups[c.group]) groups[c.group] = []; groups[c.group].push(c) })
-  const groupNames = Object.keys(groups)
-  let runningIdx = 0
+  const groups = []
+  commands.forEach((c, idx) => {
+    let g = groups.find(x => x.name === c.group)
+    if (!g) { g = { name: c.group, items: [] }; groups.push(g) }
+    g.items.push({ ...c, idx })
+  })
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[1000] flex items-start justify-center pt-[12vh]" style={{ animation: 'modal-fade 150ms ease' }} onClick={onClose}>
-      <div className="bg-bg-secondary border border-border-light rounded-xl shadow-2xl w-[90%] max-w-[600px] max-h-[70vh] overflow-hidden flex flex-col" style={{ animation: 'modal-slide 200ms ease' }} onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center gap-2 px-4 py-3 border-b border-border">
-          <Search size={16} className="text-text-muted shrink-0" />
-          <input ref={inputRef} type="text" placeholder="Buscar acoes, cortes..." value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="flex-1 bg-transparent border-none outline-none text-sm text-text placeholder:text-text-muted" />
-        </div>
-        <div className="overflow-y-auto p-1.5" ref={resultsRef}>
-          {filtered.length === 0 ? (
-            <div className="py-6 text-center text-xs text-text-muted">Nenhum resultado para "{query}"</div>
-          ) : groupNames.map(gName => (
-            <div key={gName}>
-              <div className="text-[10px] font-bold uppercase tracking-wide text-text-muted px-2.5 py-2 pt-2">{gName}</div>
-              {groups[gName].map(c => {
-                const idx = runningIdx++
-                return (
-                  <div key={c.id} data-idx={idx} onClick={c.action} onMouseEnter={() => setSelectedIdx(idx)}
-                    className={`flex items-center gap-2.5 px-2.5 py-2 rounded-md cursor-pointer text-xs transition-colors ${idx === selectedIdx ? 'bg-bg-hover text-text' : 'text-text-secondary'}`}>
-                    <c.icon size={16} className={`shrink-0 ${idx === selectedIdx ? 'text-accent-light' : 'text-text-muted'}`} />
-                    <span className="flex-1">{c.label}</span>
-                    {c.hint && <span className="text-[10px] text-text-muted bg-bg-elevated px-1.5 py-0.5 rounded">{c.hint}</span>}
-                  </div>
-                )
-              })}
-            </div>
-          ))}
-        </div>
-        <div className="flex items-center gap-3 px-4 py-2 border-t border-border text-[10px] text-text-muted">
-          <span className="flex items-center gap-1"><kbd className="px-1 py-0.5 bg-bg-elevated border border-border rounded text-[9px]">↑↓</kbd> navegar</span>
-          <span className="flex items-center gap-1"><kbd className="px-1 py-0.5 bg-bg-elevated border border-border rounded text-[9px]">Enter</kbd> selecionar</span>
-          <span className="flex items-center gap-1"><kbd className="px-1 py-0.5 bg-bg-elevated border border-border rounded text-[9px]">Esc</kbd> fechar</span>
-        </div>
+    <Sheet onClose={onClose} className="max-w-[620px]" label="Buscar">
+      <div className="flex items-center gap-3 px-5 h-14 shadow-[inset_0_-0.5px_0_var(--c-line-2)]">
+        <Search size={18} className="text-ink-3 shrink-0" />
+        <input
+          ref={inputRef}
+          type="text"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="palette-results"
+          aria-activedescendant={commands[selectedIdx] ? `cmd-${commands[selectedIdx].id}` : undefined}
+          placeholder="Buscar ações e cortes"
+          value={query}
+          onChange={(e) => { setQuery(e.target.value); setSelectedIdx(0) }}
+          onKeyDown={onKeyDown}
+          className="flex-1 bg-transparent outline-none text-[16px] text-ink placeholder:text-ink-3"
+        />
+        <Kbd>Esc</Kbd>
       </div>
-    </div>
+      <div id="palette-results" role="listbox" ref={resultsRef} className="max-h-[52vh] overflow-y-auto p-2">
+        {commands.length === 0 ? (
+          <div className="py-10 text-center text-[13px] text-ink-3">Nada encontrado para "{query}"</div>
+        ) : groups.map(g => (
+          <div key={g.name} className="mb-1">
+            <div className="px-3 pt-2 pb-1 text-[12px] font-medium text-ink-3">{g.name}</div>
+            {g.items.map(c => {
+              const on = c.idx === selectedIdx
+              return (
+                <div
+                  key={c.id}
+                  id={`cmd-${c.id}`}
+                  role="option"
+                  aria-selected={on}
+                  data-idx={c.idx}
+                  onClick={c.action}
+                  onMouseMove={() => setSelectedIdx(c.idx)}
+                  className={cx('flex items-center gap-3 h-10 px-3 rounded-[10px] cursor-pointer text-[14px]', on ? 'bg-accent text-accent-ink' : 'text-ink')}
+                >
+                  {c.thumb
+                    ? <img src={c.thumb} alt="" className="w-[18px] h-[32px] rounded-[4px] object-cover shrink-0 -my-1" />
+                    : <c.icon size={17} className={cx('shrink-0', on ? '' : 'text-ink-2')} />}
+                  <span className="flex-1 truncate">{c.label}</span>
+                  {c.hint && <span className={cx('text-[12px] tnum', on ? 'opacity-70' : 'text-ink-3')}>{c.hint}</span>}
+                </div>
+              )
+            })}
+          </div>
+        ))}
+      </div>
+      <div className="flex items-center gap-4 px-5 h-10 shadow-[inset_0_0.5px_0_var(--c-line-2)] text-[12px] text-ink-3">
+        <span className="flex items-center gap-1.5"><Kbd>↑</Kbd><Kbd>↓</Kbd> navegar</span>
+        <span className="flex items-center gap-1.5"><Kbd>Enter</Kbd> abrir</span>
+      </div>
+    </Sheet>
   )
 }

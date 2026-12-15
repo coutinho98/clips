@@ -213,20 +213,22 @@ def _run_pipeline(url: Optional[str], video_path: Optional[str], config: dict, t
                 momentos_audio = cached_p
                 hook.emit("picos_audio", "Reutilizando análise de áudio em cache...")
         if not momentos_audio:
+            from config import LIVE_CLIPPER_DURACAO_MIN, LIVE_CLIPPER_DURACAO_MAX
             momentos_audio = detectar_momentos_interessantes(
-                caminho_audio, duracao_corte_min=25, duracao_corte_max=45,
+                caminho_audio, duracao_corte_min=LIVE_CLIPPER_DURACAO_MIN, duracao_corte_max=LIVE_CLIPPER_DURACAO_MAX,
             )
             salvar_cache(job_id, cache_key_picos, momentos_audio)
 
         hook.emit("highlights", "Detectando melhores momentos...")
         max_cuts = config.get("max_cuts", 5)
         detect_method = config.get("detect_method", "ia")
+        from config import LIVE_CLIPPER_DURACAO_MIN, LIVE_CLIPPER_DURACAO_MAX
         cortes = []
 
         if detect_method in ("heuristicas", "ambos"):
             cortes_h = detectar_highlights_heuristico(
                 transcricao, momentos_audio, max_cortes=max_cuts,
-                duracao_min=25, duracao_max=45,
+                duracao_min=LIVE_CLIPPER_DURACAO_MIN, duracao_max=LIVE_CLIPPER_DURACAO_MAX,
             )
             cortes.extend(cortes_h)
 
@@ -246,6 +248,14 @@ def _run_pipeline(url: Optional[str], video_path: Optional[str], config: dict, t
             except Exception as e:
                 _emit("IA falhou", 50, warning=str(e))
 
+        if not cortes and detect_method == "ia":
+            print("  IA não encontrou cortes, tentando heurísticas...")
+            cortes_h = detectar_highlights_heuristico(
+                transcricao, momentos_audio, max_cortes=max_cuts,
+                duracao_min=LIVE_CLIPPER_DURACAO_MIN, duracao_max=LIVE_CLIPPER_DURACAO_MAX,
+            )
+            cortes.extend(cortes_h)
+
         from live_clipper import _remover_duplicatas
         cortes = _remover_duplicatas(cortes)
         cortes = sorted(cortes, key=lambda x: x.get("score_viral") or 0, reverse=True)
@@ -257,7 +267,7 @@ def _run_pipeline(url: Optional[str], video_path: Optional[str], config: dict, t
 
         _emit(f"Refinando {len(cortes)} cortes...", 80)
         from modules.cut_refiner import refinar_cortes
-        cortes = refinar_cortes(cortes, transcricao, duracao_min=20, duracao_max=45)
+        cortes = refinar_cortes(cortes, transcricao, duracao_min=LIVE_CLIPPER_DURACAO_MIN - 5, duracao_max=LIVE_CLIPPER_DURACAO_MAX)
         print(f"\n  {len(cortes)} cortes refinados:")
         for c in cortes:
             d = c.get("fim_seg", 0) - c.get("inicio_seg", 0)

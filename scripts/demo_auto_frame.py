@@ -8,7 +8,7 @@ Saida: video side-by-side mostrando a cena completa com deteccoes
 ao lado do resultado auto-framed.
 
 Uso:
-    python demo_auto_frame.py <video_entrada> [video_saida]
+    python scripts/demo_auto_frame.py <video_entrada> [video_saida]
 """
 
 import sys

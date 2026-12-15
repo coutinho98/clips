@@ -1,14 +1,29 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="preconnect" href="https://cdn.jsdelivr.net" />
+    <meta name="theme-color" content="#1c1c1e" />
+    <script>
+      (function () {
+        try {
+          var q = new URLSearchParams(location.search).get('tema')
+          if (q === 'claro' || q === 'escuro') localStorage.setItem('ft-theme', q === 'claro' ? 'light' : 'dark')
+          var t = localStorage.getItem('ft-theme')
+          if (t !== 'light' && t !== 'dark') {
+            t = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+          }
+          document.documentElement.setAttribute('data-theme', t)
+        } catch (e) {}
+      })()
+    </script>
+    <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <!-- Fontes das legendas (conteúdo do vídeo, não da interface) -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Fira+Sans:wght@400;500;600;700;800;900&family=Fira+Sans+Condensed:wght@400;600;700&family=Open+Sans:wght@400;600;700;800&family=Montserrat:wght@400;600;700;800;900&family=Poppins:wght@400;600;700;800&family=Rubik:wght@400;500;600;700;800&family=Raleway:wght@400;600;700;800;900&family=Oswald:wght@400;500;600;700&family=Teko:wght@400;500;600;700&family=Anton&family=Bebas+Neue&family=League+Spartan:wght@400;500;600;700&family=Roboto+Slab:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
-    <link href="https://cdn.jsdelivr.net/npm/geist@1/dist/fonts/geist-mono/style.css" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@400;500;600;700;800;900&family=Fira+Sans+Condensed:wght@400;600;700&family=Open+Sans:wght@400;600;700;800&family=Montserrat:wght@400;600;700;800;900&family=Poppins:wght@400;600;700;800&family=Rubik:wght@400;500;600;700;800&family=Raleway:wght@400;600;700;800;900&family=Oswald:wght@400;500;600;700&family=Teko:wght@400;500;600;700&family=Anton&family=Bebas+Neue&family=League+Spartan:wght@400;500;600;700&family=Roboto+Slab:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
     <title>Fala Tu</title>
   </head>
   <body>

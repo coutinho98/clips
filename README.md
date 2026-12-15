@@ -27,18 +27,18 @@ cp .env.example .env
 | **OpenAI** | https://platform.openai.com/api-keys | Não (se usar Ollama local) |
 | **Pexels** | https://www.pexels.com/api/ | Não (usa placeholder) |
 
-## Ollama (IA Local - Llama 3.2)
+## Ollama (IA Local - Qwen 2.5)
 
-O projeto usa Llama 3.2 via Ollama para detectar os melhores momentos das lives. Tudo roda local, sem custo de API.
+O projeto usa Qwen 2.5 7B via Ollama para detectar os melhores momentos das lives. Tudo roda local, sem custo de API.
 
 ### Primeira vez - baixar o modelo
 
 ```bash
 # Se instalou o Ollama via sistema:
-ollama pull llama3.2
+ollama pull qwen3.5:9b
 
 # Se está usando o bin local do projeto:
-./ollama/bin/ollama pull llama3.2
+./ollama/bin/ollama pull qwen3.5:9b
 ```
 
 ### Subir o servidor Ollama
@@ -59,7 +59,7 @@ Para confirmar que está funcionando:
 
 ```bash
 curl http://localhost:11434/api/tags
-# Deve retornar um JSON com "llama3.2" nos modelos
+# Deve retornar um JSON com "qwen3.5:9b" nos modelos
 ```
 
 ### Configuração no .env
@@ -67,7 +67,8 @@ curl http://localhost:11434/api/tags
 ```env
 # Ollama (padrão já funciona local)
 OLLAMA_URL=http://localhost:11434
-OLLAMA_MODEL=llama3.2
+OLLAMA_MODEL=qwen3.5:9b
+OLLAMA_NUM_CTX=8192   # contexto maior evita prompt cortado
 
 # Se quiser usar OpenAI em vez de Ollama:
 OPENAI_API_KEY=sk-sua-chave-aqui
@@ -224,6 +225,37 @@ edite `instalar_cron.sh` e rode novamente. Para remover todos os jobs do projeto
 crontab -l | sed '/# BEGIN dark-channel-bot (auto)/,/# END dark-channel-bot (auto)/d' | crontab -
 ```
 
+## Interface Web
+
+```bash
+# API (padrão: só localhost, porta 8000)
+python -m api.main
+
+# Front em modo dev (outro terminal) -> http://localhost:3000
+cd web && npm install && npm run dev
+```
+
+Para acessar de outro aparelho na rede use `API_HOST=0.0.0.0`, mas lembre que a
+API **não tem autenticação**: qualquer um na rede pode processar e baixar vídeos.
+
+## Limpeza de disco
+
+As lives baixadas ficam em `temp/` e ocupam vários GB. Para limpar:
+
+```bash
+python limpar_temp.py              # simula (mostra o que seria apagado)
+python limpar_temp.py --dias 3 --apagar
+```
+
+Os `*_meta.json` e o cache de transcrição são mantidos, mas re-renderizar um
+corte antigo precisa da live original.
+
+## Testes
+
+```bash
+pytest
+```
+
 ## Fluxo do Live Clipper
 
 ```
@@ -231,7 +263,7 @@ crontab -l | sed '/# BEGIN dark-channel-bot (auto)/,/# END dark-channel-bot (aut
 2. Extração do áudio (ffmpeg)
 3. Transcrição (Whisper local)
 4. Análise de picos de energia do áudio
-5. Detecção de highlights (Ollama Llama 3.2 + heurísticas)
+5. Detecção de highlights (Ollama Qwen 2.5 + heurísticas)
 6. Extração dos cortes em formato Reels (9:16, crop vertical)
 ```
 
@@ -244,6 +276,11 @@ dark-channel-bot/
 ├── live_clipper.py             # Cortes automáticos de lives
 ├── postar.py                   # Job de postagem (fila → YouTube + TikTok)
 ├── config.py                   # Configurações
+├── limpar_temp.py              # Limpeza de arquivos pesados em temp/
+├── api/                        # API FastAPI + WebSocket (interface web)
+├── web/                        # Front React (Vite + Tailwind)
+├── scripts/                    # Demos de detecção/auto-framing (YOLO)
+├── tests/                      # Testes (pytest)
 ├── modules/
 │   ├── youtube_uploader.py     # Upload YouTube Shorts (Data API v3)
 │   ├── tiktok_uploader.py      # Upload TikTok (Content Posting API v2)

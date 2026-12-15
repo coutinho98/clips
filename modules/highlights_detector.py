@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from config import OPENAI_API_KEY
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:9b")
 OLLAMA_BIN = os.path.join(os.path.dirname(os.path.dirname(__file__)), "ollama", "bin", "ollama")
 
 _ollama_cache = {"result": None, "checked": False}
@@ -39,38 +39,15 @@ def _carregar_categorias():
 
 CATEGORIAS = _carregar_categorias()
 
-PROMPT_AVALIAR = """Você é um estrategista de conteúdo viral especializado em podcasts e lives brasileiras. Seu trabalho é encontrar momentos que façam as pessoas PARAREM DE ROLAR e COMPARTILHAR.
 
-A transcrição abaixo é de um podcast/live brasileiro. A seção "[ANTES]" é o que leva ao momento, "[SEGMENTO]" é o clipe em si, e "[DEPOIS]" é o que segue.
+PROMPT_PRE_SCREEN = """Você é um pré-avaliador de conteúdo viral. Abaixo estão {n} trechos numerados de um podcast/live brasileiro.
 
-CRÍTICO: O clipe deve começar onde o TÓPICO da conversa começa, não no meio. O espectador deve entender do que se trata desde o primeiro segundo.
+Para cada trecho, dê um score rápido (1-10) de potencial viral baseado apenas no texto.
 
 Responda APENAS com JSON válido:
-{"bom": true, "categoria": "tipo", "score_viral": 8, "titulo": "título curto em português", "hook_text": "CITAÇÃO REAL do segmento em português", "motivo": "razão breve em português", "tema": "tema principal em 3 palavras máximo", "inicio_sugerido": "primeira frase relevante do ANTES ou SEGMENTO que inicia o tópico"}
+{{"resultados": [{{"id": 1, "score": 7}}, {{"id": 2, "score": 3}}, ...]}}
 
-GUIA DE SCORE (seja honesto e preciso):
-- 9-10: Momento nuclear. Algo chocante, revelação enorme, confronto explosivo, alguém chorando/breaking down, confissão, plot twist gigante.
-- 7-8: Momento muito forte. Opinião polêmica ousada, reação engraçada inesperada, argumento acalorado, história surpreendente, frase impactante.
-- 5-6: Momento decente. Opinião interessante, humor leve, história meio envolvente.
-- 3-4: Abaixo da média. Conversa normal, nada notável.
-- 1-2: Enrolação chata.
-
-O QUE TORNA CONTEÚDO VIRAL:
-1. INTENSIDADE EMOCIONAL - Raiva, choque, riso genuíno, lágrimas, medo.
-2. INESPERADO - Algo que a audiência não previu.
-3. CONTROVÉRSIA - Opiniões fortes, discordâncias, chamar atenção de alguém.
-4. HISTÓRIAS RELATÁVEIS - Histórias pessoais com as quais o espectador se conecta.
-5. CITÁVEL - Uma frase tão impactante que as pessoas vão citar.
-6. CONFRONTO - Tensão entre os participantes, momentos desconfortáveis.
-
-REGRAS:
-- hook_text: A frase MAIS IMPACTANTE real da transcrição. Não inventada.
-- titulo: Curto, direto, cria CURIOSIDADE em português.
-- tema: Tópico específico em 3 palavras máximo.
-- inicio_sugerido: A primeira frase do clipe que faz sentido como PONTO DE PARTIDA. Deve ser uma frase real do [ANTES] ou [SEGMENTO].
-- Cada clipe deve ser sobre um TÓPICO DIFERENTE. Duplicatas desperdiçam vagas.
-- Se for chato: {"bom": false, "categoria": "", "score_viral": 0, "titulo": "", "hook_text": "", "motivo": "", "tema": "", "inicio_sugerido": ""}
-- NÃO seja generoso demais. Maioria de conteúdo de podcast é 3-5. Só momentos excepcionais ganham 7+."""
+SCORE: 9-10 nuclear, 7-8 muito forte, 5-6 decente, 3-4 fraco, 1-2 chato."""
 
 
 FOCUS_DESCRICOES = {
@@ -155,7 +132,10 @@ def _usar_ollama():
     return _ollama_cache["result"]
 
 
-def _chamar_ollama(system_prompt, user_content):
+OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "8192"))
+
+
+def _chamar_ollama(system_prompt, user_content, num_predict=400):
     payload = {
         "model": OLLAMA_MODEL,
         "messages": [
@@ -163,17 +143,24 @@ def _chamar_ollama(system_prompt, user_content):
             {"role": "user", "content": user_content},
         ],
         "stream": False,
+        # Modelos com raciocínio (Qwen3.x) gastariam o num_predict "pensando" e
+        # devolveriam a resposta vazia; aqui só queremos o JSON.
+        "think": False,
         "options": {
             "temperature": 0.2,
-            "num_predict": 400,
+            "num_predict": num_predict,
+            "num_ctx": OLLAMA_NUM_CTX,
         }
     }
     resp = requests.post(f"{OLLAMA_URL}/api/chat", json=payload, timeout=300)
+    if resp.status_code == 400 and "think" in resp.text.lower():
+        payload.pop("think")  # modelo sem suporte a raciocínio
+        resp = requests.post(f"{OLLAMA_URL}/api/chat", json=payload, timeout=300)
     resp.raise_for_status()
     return resp.json()["message"]["content"]
 
 
-def _chamar_openai(system_prompt, user_content):
+def _chamar_openai(system_prompt, user_content, max_tokens=800):
     from openai import OpenAI
     client = OpenAI(api_key=OPENAI_API_KEY)
     resposta = client.chat.completions.create(
@@ -183,7 +170,7 @@ def _chamar_openai(system_prompt, user_content):
             {"role": "user", "content": user_content},
         ],
         temperature=0.2,
-        max_tokens=800,
+        max_tokens=max_tokens,
     )
     return resposta.choices[0].message.content.strip()
 
@@ -211,41 +198,50 @@ def detectar_highlights(transcricao, picos_audio=None, max_cortes=5, focus_tag=N
     if focus_tag:
         print(f"  🎯 Foco: {focus_tag}")
 
-    num_candidatos = max_cortes * 8 if focus_tag else max_cortes * 5
-    candidatos = _gerar_candidatos(segmentos, picos_audio, num_candidatos)
-    if not candidatos:
-        print("  [ERRO] Nenhum candidato gerado")
+    janelas = _janelas_cobertura(segmentos)
+    if not janelas:
+        print("  [ERRO] Nenhum trecho com fala suficiente")
         return []
 
     if excluir_intervalos:
-        antes = len(candidatos)
-        candidatos = [
-            c for c in candidatos
-            if not any(
-                _overlap_intervalo(c["inicio_seg"], c["fim_seg"], ei, ef)
-                for ei, ef in excluir_intervalos
-            )
+        antes = len(janelas)
+        janelas = [
+            c for c in janelas
+            if not any(_overlap_intervalo(c["inicio_seg"], c["fim_seg"], ei, ef) for ei, ef in excluir_intervalos)
         ]
-        print(f"  Excluindo {antes - len(candidatos)} candidatos sobrepostos com cortes existentes")
+        print(f"  Excluindo {antes - len(janelas)} trechos sobrepostos com cortes existentes")
 
-    if focus_tag and focus_tag in FOCUS_CATEGORIAS_HEURISTICA:
-        cats_foco = FOCUS_CATEGORIAS_HEURISTICA[focus_tag]
-        if cats_foco:
-            for c in candidatos:
-                if c.get("categoria") in cats_foco:
-                    c["peso"] = c.get("peso", 0) + 10
+    cats_foco = FOCUS_CATEGORIAS_HEURISTICA.get(focus_tag or "", [])
+    for c in janelas:
+        cat, peso = _peso_heuristico(c["texto"], c["inicio_seg"], c["fim_seg"], picos_audio)
+        c["categoria"] = cat or "momento"
+        c["peso"] = peso + (10 if cat in cats_foco else 0)
 
-    print(f"  {len(candidatos)} candidatos encontrados:")
-    cats_count = {}
-    for c in candidatos:
-        cat = c.get("categoria", "?")
-        cats_count[cat] = cats_count.get(cat, 0) + 1
-    for cat, count in sorted(cats_count.items(), key=lambda x: -x[1]):
-        print(f"    {cat}: {count}")
-    print(f"  Avaliando com IA (paralelo)...")
-    avaliados = _avaliar_candidatos_paralelo(candidatos, ollama_disponivel, segmentos, focus_tag=focus_tag)
+    extra = PROMPT_PRE_SCREEN_COBERTURA_EXTRA
+    if focus_tag and focus_tag in FOCUS_DESCRICOES:
+        extra += f"\n\nFOCO: {FOCUS_DESCRICOES[focus_tag]} Trechos fora do foco recebem no máximo 3."
+    dur_live = (segmentos[-1]["fim"] - segmentos[0]["inicio"]) / 60
+    print(f"  Lendo a live inteira: {len(janelas)} trechos de ~{JANELA_SEG}s ({dur_live:.0f} min)...")
+    scores, lotes_ok = _pontuar_em_lotes(
+        janelas, ollama_disponivel, tamanho_lote=COBERTURA_LOTE,
+        max_chars=COBERTURA_CHARS, prompt_extra=extra,
+    )
+    total_lotes = -(-len(janelas) // COBERTURA_LOTE)
+    print(f"  Pré-avaliação: {len(scores)}/{len(janelas)} trechos pontuados ({lotes_ok}/{total_lotes} lotes)")
+    if lotes_ok == 0:
+        print("  [ERRO] A IA não respondeu a nenhum lote; abortando a detecção por IA.")
+        return []
 
-    avaliados.sort(key=lambda x: x.get("score_viral") or 0, reverse=True)
+    top_n = max(max_cortes * 3, 10)
+    candidatos = _selecionar_janelas(janelas, scores, top_n)
+    print(f"  Avaliando {len(candidatos)} melhores trechos com contexto (IA escolhe início e fim)...")
+    # Na GPU local as chamadas rodam uma de cada vez; paralelo só gasta memória.
+    avaliados = _avaliar_com_limites(candidatos, ollama_disponivel, segmentos, focus_tag=focus_tag,
+                                     max_workers=1 if ollama_disponivel else 4)
+    if ollama_disponivel:
+        _descarregar_ollama()
+
+    avaliados.sort(key=lambda x: (x.get("score_viral") or 0, x.get("score_pre") or 0), reverse=True)
 
     if focus_tag and focus_tag in FOCUS_IA_KEYWORDS:
         keywords = FOCUS_IA_KEYWORDS[focus_tag]
@@ -258,174 +254,306 @@ def detectar_highlights(transcricao, picos_audio=None, max_cortes=5, focus_tag=N
             ]
             print(f"  Filtro pós-IA ({focus_tag}): {antes} -> {len(avaliados)} cortes")
 
+    avaliados = _remover_sobreposicao_temporal(avaliados, distancia_minima=20)
+    avaliados.sort(key=lambda x: (x.get("score_viral") or 0, x.get("score_pre") or 0), reverse=True)
     avaliados = _validar_e_corrigir(avaliados, segmentos)
     avaliados = _remover_temas_duplicados(avaliados)
     avaliados = avaliados[:max_cortes]
 
     print(f"\n  {len(avaliados)} cortes aprovados:")
     for c in avaliados:
-        cat = c.get("tipo", "?")
-        score = c.get("score_viral", "?")
-        titulo = c.get("titulo", "?")
-        print(f"    [{cat}] {score}/10 - {titulo}")
+        dur = c["fim_seg"] - c["inicio_seg"]
+        print(f"    [{c.get('tipo', '?')}] {c.get('score_viral', '?')}/10 - {c.get('titulo', '?')} ({dur:.0f}s)")
 
     return avaliados
 
 
-def _avaliar_candidatos_paralelo(candidatos, ollama_disponivel, segmentos, max_workers=4, focus_tag=None):
-    prompt = PROMPT_AVALIAR
-    if focus_tag and focus_tag in FOCUS_DESCRICOES:
-        prompt = PROMPT_AVALIAR + "\n\n" + (
-            f">>> FOCO DE CATEGORIA: {focus_tag.upper()} <<<\n"
-            f"{FOCUS_DESCRICOES[focus_tag]}\n\n"
-            f"IMPORTANTE: Se o segmento NÃO corresponde a este foco de categoria, "
-            f"responda com {{\"bom\": false}}. Aprove apenas segmentos que se encaixam claramente."
-        )
+# ── Cobertura total + limites escolhidos pela IA ─────────────────────────────
+JANELA_SEG = int(os.getenv("DETECCAO_JANELA_SEG", "60"))
+PASSO_SEG = int(os.getenv("DETECCAO_PASSO_SEG", "30"))
+COBERTURA_LOTE = 10
+COBERTURA_CHARS = 1100
+DUR_MIN_IA = 15
+DUR_MAX_IA = int(os.getenv("DETECCAO_DURACAO_MAX", "90"))
+CONTEXTO_ANTES = 45
+CONTEXTO_DEPOIS = 30
 
-    avaliados = []
+PROMPT_AVALIAR_LIMITES = """Você é um estrategista de conteúdo viral especializado em podcasts e lives brasileiras. Seu trabalho é encontrar o melhor CLIPE curto (Reels/Shorts/TikTok) dentro do trecho abaixo, se houver um.
+
+A transcrição vem em linhas numeradas no formato "[número | +segundos] texto". Os segundos contam a partir da primeira linha.
+
+Escolha onde o clipe COMEÇA e onde TERMINA:
+- inicio_id: a linha onde o assunto começa. O espectador precisa entender do que se trata desde o primeiro segundo. Não comece no meio de uma frase ou de uma resposta.
+- fim_id: a linha do DESFECHO (punchline, revelação, conclusão da história, reação). NUNCA termine antes do desfecho. Não continue depois que o assunto mudou.
+- Duração ideal: piada/reação 20-40s; história, polêmica ou explicação 35-75s. Máximo {dur_max}s.
+
+Responda APENAS com JSON válido:
+{{"bom": true, "categoria": "tipo", "score_viral": 8, "titulo": "título curto em português", "hook_text": "CITAÇÃO REAL do clipe", "motivo": "razão breve", "tema": "tema em até 3 palavras", "inicio_id": 12, "fim_id": 31}}
+
+GUIA DE SCORE (seja honesto; a maioria dos trechos de podcast é 3-5):
+- 9-10: chocante, revelação enorme, confronto explosivo, choro, confissão, plot twist.
+- 7-8: opinião polêmica ousada, reação muito engraçada, história surpreendente, frase muito citável.
+- 5-6: interessante, humor leve, história mediana.
+- 1-4: conversa comum ou enrolação.
+
+O QUE TORNA VIRAL: intensidade emocional, o inesperado, controvérsia, história com começo-meio-fim, frase citável, tensão entre os participantes.
+
+REGRAS:
+- hook_text: a frase mais impactante, copiada da transcrição. Não invente.
+- titulo: curto, cria curiosidade.
+- Se não houver clipe bom: {{"bom": false, "score_viral": 0}}"""
+
+PROMPT_PRE_SCREEN_COBERTURA_EXTRA = """
+
+Cada trecho tem cerca de um minuto. Dê nota alta só se o trecho CONTÉM um momento que funcionaria sozinho como clipe (piada com desfecho, história, revelação, discussão, frase forte). Conversa morna, leitura de chat e logística da live recebem 1-3."""
+
+
+def _peso_heuristico(texto, inicio, fim, picos_audio):
+    cat, peso = _classificar_por_palavras(texto)
+    peso += _pontuar_padrao_conversa(texto) * 3
+    centro = (inicio + fim) / 2.0
+    energia = 0
+    for pico in (picos_audio or []):
+        if pico["inicio_seg"] <= centro <= pico["fim_seg"]:
+            energia = max(energia, pico.get("energia_relacionada", 0))
+    return cat, peso + energia * 1.5
+
+
+def _janelas_cobertura(segmentos, janela=JANELA_SEG, passo=PASSO_SEG):
+    """Janelas de ~janela s, a cada ~passo s, alinhadas às frases, cobrindo a live toda."""
+    if not segmentos:
+        return []
+    janelas = []
+    n = len(segmentos)
+    j = 0
+    alvo = segmentos[0]["inicio"]
+    fim_total = segmentos[-1]["fim"]
+    while alvo < fim_total and j < n:
+        while j < n and segmentos[j]["inicio"] < alvo:
+            j += 1
+        if j >= n:
+            break
+        ini = segmentos[j]["inicio"]
+        k = j
+        textos = []
+        while k < n and (segmentos[k]["fim"] - ini <= janela or k == j):
+            textos.append(segmentos[k]["texto"].strip())
+            k += 1
+        fim = segmentos[k - 1]["fim"]
+        texto = " ".join(t for t in textos if t)
+        if len(texto.split()) >= 8:
+            janelas.append({"inicio_seg": ini, "fim_seg": fim, "texto": texto})
+        alvo = ini + passo
+    return janelas
+
+
+def _selecionar_janelas(janelas, scores, top_n, sobreposicao_max=20):
+    """Melhores janelas por score da IA (desempate: peso), sem duas quase iguais."""
+    ordem = sorted(
+        range(len(janelas)),
+        key=lambda i: (i in scores, scores.get(i, 0), janelas[i].get("peso", 0)),
+        reverse=True,
+    )
+    escolhidas = []
+    for i in ordem:
+        c = janelas[i]
+        if any(min(c["fim_seg"], e["fim_seg"]) - max(c["inicio_seg"], e["inicio_seg"]) > sobreposicao_max
+               for e in escolhidas):
+            continue
+        c["score_pre"] = scores.get(i)
+        escolhidas.append(c)
+        if len(escolhidas) >= top_n:
+            break
+    return escolhidas
+
+
+def _linhas_numeradas(segmentos, inicio, fim):
+    """Segmentos em [inicio, fim] numerados a partir de 1. Retorna (texto, lista_de_segmentos)."""
+    segs = [s for s in segmentos if s["fim"] >= inicio and s["inicio"] <= fim and s.get("texto", "").strip()]
+    if not segs:
+        return "", []
+    t0 = segs[0]["inicio"]
+    linhas = [f"[{i + 1} | +{int(s['inicio'] - t0)}s] {s['texto'].strip()}" for i, s in enumerate(segs)]
+    return "\n".join(linhas), segs
+
+
+def _limites_por_ids(resultado, segs, dur_min=DUR_MIN_IA, dur_max=DUR_MAX_IA):
+    """Converte inicio_id/fim_id em segundos, respeitando as frases. None se inválido."""
+    try:
+        a = int(resultado.get("inicio_id")) - 1
+        b = int(resultado.get("fim_id")) - 1
+    except (TypeError, ValueError):
+        return None
+    if not segs or a < 0 or b >= len(segs) or b < a:
+        return None
+    inicio = segs[a]["inicio"]
+    # Estica até a duração mínima frase a frase; encolhe até a máxima sem cortar frase.
+    while segs[b]["fim"] - inicio < dur_min and b + 1 < len(segs):
+        b += 1
+    while segs[b]["fim"] - inicio > dur_max and b > a:
+        b -= 1
+    fim = segs[b]["fim"]
+    if fim - inicio > dur_max:
+        fim = inicio + dur_max
+    if fim - inicio < dur_min * 0.6:
+        return None
+    return inicio, fim
+
+
+def _avaliar_com_limites(candidatos, ollama_disponivel, segmentos, focus_tag=None, max_workers=4):
+    prompt = PROMPT_AVALIAR_LIMITES.format(dur_max=DUR_MAX_IA)
+    if focus_tag and focus_tag in FOCUS_DESCRICOES:
+        prompt += (
+            f"\n\n>>> FOCO DE CATEGORIA: {focus_tag.upper()} <<<\n{FOCUS_DESCRICOES[focus_tag]}\n"
+            "Se o trecho não corresponde a este foco, responda {\"bom\": false}."
+        )
     total = len(candidatos)
 
-    def _avaliar_um(i, cand):
-        texto = cand["texto"]
-        min_i = int(cand["inicio_seg"] // 60)
-        seg_i = int(cand["inicio_seg"] % 60)
-        cat_preliminar = cand.get("categoria", "?")
-        label = f"[{i + 1}/{total}] {min_i:02d}:{seg_i:02d} ({cat_preliminar})"
-
+    def _um(i, cand):
+        label = f"[{i + 1}/{total}] {int(cand['inicio_seg'] // 60):02d}:{int(cand['inicio_seg'] % 60):02d}"
         try:
-            contexto = _construir_contexto(segmentos, cand["inicio_seg"], cand["fim_seg"])
-            conteudo = _chamar_ia(prompt, contexto, ollama_disponivel)
-            resultado = _parsear_resposta_bruta(conteudo)
-            if isinstance(resultado, list):
-                resultado = resultado[0] if resultado else {}
-            if not isinstance(resultado, dict):
-                resultado = {}
+            texto, segs = _linhas_numeradas(
+                segmentos, cand["inicio_seg"] - CONTEXTO_ANTES, cand["fim_seg"] + CONTEXTO_DEPOIS)
+            if not segs:
+                return label, None, " sem texto"
+            resultado = _extrair_json_objeto(_chamar_ia(prompt, texto, ollama_disponivel, max_tokens=500) or "") or {}
+            try:
+                score = float(resultado.get("score_viral") or 0)
+            except (TypeError, ValueError):
+                score = 0.0
+            resultado["score_viral"] = score
+            minimo = 4 if focus_tag else 5
+            if not (resultado.get("bom") and score >= minimo):
+                return label, None, f" descartado ({score:g}/10)"
 
-            resultado["inicio_seg"] = cand["inicio_seg"]
-            resultado["fim_seg"] = cand["fim_seg"]
-
-            inicio_sugerido = resultado.get("inicio_sugerido", "")
-            if inicio_sugerido:
-                novo_inicio = _encontrar_inicio_sugerido(inicio_sugerido, segmentos, cand["inicio_seg"] - 45, cand["inicio_seg"])
-                if novo_inicio is not None:
-                    resultado["inicio_seg"] = novo_inicio
-
-            score = resultado.get("score_viral") or 0
+            limites = _limites_por_ids(resultado, segs)
+            if limites:
+                resultado["inicio_seg"], resultado["fim_seg"] = limites
+                resultado["limites_ia"] = True
+            else:
+                resultado["inicio_seg"], resultado["fim_seg"] = cand["inicio_seg"], cand["fim_seg"]
+            texto_clipe = _texto_no_intervalo(segmentos, resultado["inicio_seg"], resultado["fim_seg"])
+            resultado["texto"] = texto_clipe
+            resultado["tipo"] = resultado.get("categoria") or cand.get("categoria", "ia")
+            resultado["score_pre"] = cand.get("score_pre")
+            tag_list = ["reels", "viral", "fyp", "shorts", "trending"]
             if focus_tag:
-                aprovado = resultado.get("bom", False) and score >= 4
-            else:
-                aprovado = resultado.get("bom", False) or score >= 5
-            if aprovado:
-                resultado["tipo"] = resultado.get("categoria", cat_preliminar)
-                tag_list = ["reels", "viral", "fyp", "shorts", "trending"]
-                if focus_tag:
-                    tag_list.insert(0, focus_tag)
-                resultado["tags"] = tag_list
-                resultado["descricao"] = " ".join(f"#{t}" for t in tag_list)
-                if not resultado.get("hook_text"):
-                    resultado["hook_text"] = _hook_do_texto(texto)
-                if not resultado.get("titulo"):
-                    resultado["titulo"] = texto[:40].strip() + "..."
-                return (label, resultado, f" OK ({score}/10)")
-            else:
-                return (label, None, f" descartado ({score}/10)")
+                tag_list.insert(0, focus_tag)
+            resultado["tags"] = tag_list
+            resultado["descricao"] = " ".join(f"#{t}" for t in tag_list)
+            if not resultado.get("hook_text") or not _verificar_hook_na_transcricao(resultado["hook_text"], texto_clipe):
+                resultado["hook_text"] = _hook_do_texto(texto_clipe)
+            if not resultado.get("titulo"):
+                resultado["titulo"] = texto_clipe[:40].strip() + "..."
+            dur = resultado["fim_seg"] - resultado["inicio_seg"]
+            return label, resultado, f" OK ({score:g}/10, {dur:.0f}s{'' if limites else ', limites da janela'})"
         except Exception as e:
-            return (label, None, f" ERRO: {e}")
+            return label, None, f" ERRO: {e}"
 
+    avaliados = []
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {executor.submit(_avaliar_um, i, cand): i for i, cand in enumerate(candidatos)}
+        futures = [executor.submit(_um, i, c) for i, c in enumerate(candidatos)]
         for future in as_completed(futures):
             label, resultado, status = future.result()
             print(f"    {label}...{status}")
             if resultado is not None:
                 avaliados.append(resultado)
-
     return avaliados
 
 
-def _gerar_candidatos(segmentos, picos_audio, max_candidatos):
-    duracao_total = segmentos[-1]["fim"] - segmentos[0]["inicio"]
-    candidatos = []
+def _descarregar_ollama():
+    """Libera a VRAM para as etapas seguintes (transcrição/YOLO usam a mesma GPU)."""
+    try:
+        requests.post(f"{OLLAMA_URL}/api/generate", json={"model": OLLAMA_MODEL, "keep_alive": 0}, timeout=10)
+    except Exception:
+        pass
 
-    blocos_tematicos = _segmentar_por_topico(segmentos)
 
-    for bloco in blocos_tematicos:
-        texto = bloco["texto"]
-        if len(texto.split()) < 8:
+PRE_SCREEN_LOTE = 12
+PRE_SCREEN_CHARS = 300
+
+
+def _parsear_scores_pre_screen(conteudo, n):
+    """Extrai {indice_local: score} da resposta do pré-filtro (ids 1..n)."""
+    dados = _extrair_json_objeto(conteudo or "")
+    if not dados:
+        return {}
+    resultados = dados.get("resultados", [])
+    if not isinstance(resultados, list):
+        return {}
+    scores = {}
+    for r in resultados:
+        if not isinstance(r, dict):
             continue
-
-        cat, peso = _classificar_por_palavras(texto)
-        peso += _pontuar_padrao_conversa(texto) * 3
-
-        energia = 0
-        centro = (bloco["inicio_seg"] + bloco["fim_seg"]) / 2.0
-        if picos_audio:
-            for pico in picos_audio:
-                if pico["inicio_seg"] <= centro <= pico["fim_seg"]:
-                    energia = max(energia, pico.get("energia_relacionada", 0))
-        peso += energia * 1.5
-
-        candidatos.append({
-            "inicio_seg": bloco["inicio_seg"],
-            "fim_seg": bloco["fim_seg"],
-            "texto": texto,
-            "categoria": cat or "momento",
-            "peso": peso,
-        })
-
-    candidatos_audio = _candidatos_por_pico_audio(segmentos, picos_audio, candidatos)
-    candidatos.extend(candidatos_audio)
-
-    candidatos.sort(key=lambda x: x["peso"], reverse=True)
-    top = candidatos[:max_candidatos]
-
-    todos_indices = set(range(len(blocos_tematicos)))
-    top_indices = set()
-    for i, bloco in enumerate(blocos_tematicos):
-        for c in top:
-            if abs(bloco["inicio_seg"] - c["inicio_seg"]) < 5:
-                top_indices.add(i)
-                break
-
-    restantes = [i for i in todos_indices - top_indices
-                 if len(blocos_tematicos[i]["texto"].split()) >= 8]
-
-    import random as _random
-    _random.seed(42)
-    step = max(1, len(restantes) // max(max_candidatos // 2, 3))
-    amostrados = restantes[::step][:max_candidatos // 2]
-
-    for idx in amostrados:
-        bloco = blocos_tematicos[idx]
-        texto = bloco["texto"]
-        cat, peso = _classificar_por_palavras(texto)
-        peso += _pontuar_padrao_conversa(texto) * 3
-        energia = 0
-        centro = (bloco["inicio_seg"] + bloco["fim_seg"]) / 2.0
-        if picos_audio:
-            for pico in picos_audio:
-                if pico["inicio_seg"] <= centro <= pico["fim_seg"]:
-                    energia = max(energia, pico.get("energia_relacionada", 0))
-        peso += energia * 1.5
-
-        sobreposto = False
-        for c in top:
-            overlap = min(c["fim_seg"], bloco["fim_seg"]) - max(c["inicio_seg"], bloco["inicio_seg"])
-            if overlap > 10:
-                sobreposto = True
-                break
-        if sobreposto:
+        try:
+            idx = int(r.get("id", 0)) - 1
+            score = float(r.get("score", 0))
+        except (TypeError, ValueError):
             continue
+        if 0 <= idx < n:
+            scores[idx] = score
+    return scores
 
-        top.append({
-            "inicio_seg": bloco["inicio_seg"],
-            "fim_seg": bloco["fim_seg"],
-            "texto": texto,
-            "categoria": cat or "amostra",
-            "peso": peso,
-        })
 
+def _pontuar_em_lotes(candidatos, ollama_disponivel, tamanho_lote=PRE_SCREEN_LOTE,
+                     max_chars=PRE_SCREEN_CHARS, prompt_extra=""):
+    """Score rápido (1-10) de cada candidato, em lotes. Retorna ({indice: score}, lotes_ok)."""
+    scores = {}
+    lotes_ok = 0
+    for ini in range(0, len(candidatos), tamanho_lote):
+        lote = candidatos[ini:ini + tamanho_lote]
+        linhas = [
+            f"[{j + 1}] {c['texto'][:max_chars].replace(chr(10), ' ')}"
+            for j, c in enumerate(lote)
+        ]
+        prompt = PROMPT_PRE_SCREEN.format(n=len(lote)) + prompt_extra
+        try:
+            conteudo = _chamar_ia(prompt, "\n\n".join(linhas), ollama_disponivel,
+                                  max_tokens=40 + 20 * len(lote))
+        except Exception as e:
+            print(f"  Pre-screen: lote {ini // tamanho_lote + 1} falhou ({e})")
+            continue
+        lote_scores = _parsear_scores_pre_screen(conteudo, len(lote))
+        if lote_scores:
+            lotes_ok += 1
+        for j, sc in lote_scores.items():
+            scores[ini + j] = sc
+    return scores, lotes_ok
+
+
+def _pre_screen_batch(candidatos, ollama_disponivel, top_n, tamanho_lote=PRE_SCREEN_LOTE):
+    """Reduz a lista de candidatos para top_n com avaliação rápida em lotes.
+
+    Candidatos que a IA não pontuou ficam atrás dos pontuados; empates são
+    resolvidos pelo peso heurístico, nunca pela posição na live.
+    """
+    if len(candidatos) <= top_n:
+        return candidatos
+
+    scores, lotes_ok = _pontuar_em_lotes(candidatos, ollama_disponivel, tamanho_lote)
+
+    def _chave(i):
+        return (i in scores, scores.get(i, 0), candidatos[i].get("peso", 0))
+
+    ordenados = sorted(range(len(candidatos)), key=_chave, reverse=True)
+    top_ids = set(ordenados[:top_n])
+    top = [c for i, c in enumerate(candidatos) if i in top_ids]
+    total_lotes = -(-len(candidatos) // tamanho_lote)
+    print(f"  Pre-screen: {len(candidatos)} -> {len(top)} candidatos "
+          f"({lotes_ok}/{total_lotes} lotes pontuados, {len(scores)} scores)")
     return top
+
+
+def _verificar_hook_na_transcricao(hook_text, texto_segmento):
+    if not hook_text or not texto_segmento:
+        return False
+    hook_clean = re.sub(r'[^\w\s]', '', hook_text.lower().strip())
+    texto_clean = re.sub(r'[^\w\s]', '', texto_segmento.lower())
+    hook_words = [w for w in hook_clean.split() if len(w) > 2]
+    if not hook_words:
+        return False
+    matches = sum(1 for w in hook_words if w in texto_clean)
+    return matches / len(hook_words) >= 0.6
 
 
 _PADROES_VIRAIS = [
@@ -453,144 +581,32 @@ def _pontuar_padrao_conversa(texto):
     return score
 
 
-def _candidatos_por_pico_audio(segmentos, picos_audio, candidatos_existentes):
-    novos = []
-    for pico in (picos_audio or []):
-        centro = (pico["inicio_seg"] + pico["fim_seg"]) / 2.0
-        pico_dur = pico["fim_seg"] - pico["inicio_seg"]
-        janela = min(max(pico_dur * 3, 30), 90)
-        inicio = max(0, centro - janela / 2)
-        fim = inicio + janela
-
-        sobreposto = False
-        for c in candidatos_existentes:
-            overlap = min(c["fim_seg"], fim) - max(c["inicio_seg"], inicio)
-            if overlap > 15:
-                sobreposto = True
-                break
-        for c in novos:
-            overlap = min(c["fim_seg"], fim) - max(c["inicio_seg"], inicio)
-            if overlap > 15:
-                sobreposto = True
-                break
-        if sobreposto:
-            continue
-
-        texto = _texto_no_intervalo(segmentos, inicio, fim)
-        if len(texto.split()) < 8:
-            continue
-        cat, peso = _classificar_por_palavras(texto)
-        peso += _pontuar_padrao_conversa(texto) * 3
-        novos.append({
-            "inicio_seg": inicio,
-            "fim_seg": fim,
-            "texto": texto,
-            "categoria": cat or "audio_peak",
-            "peso": peso + 5,
-        })
-    return novos
+# Sufixos ordenados do mais longo ao mais curto; nada com menos de 3 letras,
+# para não juntar palavras sem relação (ex.: "dado" ~ "dador" ~ "da").
+_SUFIXOS_PT = sorted({
+    "amente", "imento", "amento", "ações", "ições", "idades", "idade",
+    "adores", "adoras", "ador", "adora", "antes", "ante", "ando", "endo", "indo",
+    "aram", "eram", "iram", "arem", "erem", "irem", "aria", "eria", "iria",
+    "asse", "esse", "isse", "aste", "este", "iste", "amos", "emos", "imos",
+    "armos", "ermos", "irmos", "avam", "iam", "ados", "adas", "idos", "idas",
+    "ação", "ição", "ções", "eza", "oso", "osa", "ado", "ada", "ido", "ida",
+}, key=len, reverse=True)
+_STEM_MIN_RAIZ = 4
 
 
-def _segmentar_por_topico(segmentos, silencio_gap=3.0, max_dur=90, min_dur=20):
-    if not segmentos:
-        return []
-
-    blocos = []
-    bloco_inicio = segmentos[0]["inicio"]
-    bloco_fim = segmentos[0]["fim"]
-    bloco_textos = [segmentos[0]["texto"].strip()]
-
-    for i in range(1, len(segmentos)):
-        seg = segmentos[i]
-        gap = seg["inicio"] - segmentos[i - 1]["fim"]
-        duracao_atual = seg["fim"] - bloco_inicio
-
-        if gap >= silencio_gap or duracao_atual >= max_dur:
-            texto = " ".join(t for t in bloco_textos if t)
-            if len(texto.split()) >= 5:
-                blocos.append({
-                    "inicio_seg": bloco_inicio,
-                    "fim_seg": bloco_fim,
-                    "texto": texto,
-                })
-
-            bloco_inicio = seg["inicio"]
-            bloco_fim = seg["fim"]
-            bloco_textos = [seg["texto"].strip()]
-        else:
-            bloco_fim = seg["fim"]
-            bloco_textos.append(seg["texto"].strip())
-
-    texto = " ".join(t for t in bloco_textos if t)
-    if len(texto.split()) >= 5:
-        blocos.append({
-            "inicio_seg": bloco_inicio,
-            "fim_seg": bloco_fim,
-            "texto": texto,
-        })
-
-    resultado = []
-    for bloco in blocos:
-        duracao = bloco["fim_seg"] - bloco["inicio_seg"]
-        if duracao > max_dur:
-            sub_blocos = _dividir_bloco(bloco, segmentos, max_dur)
-            resultado.extend(sub_blocos)
-        else:
-            resultado.append(bloco)
-
-    return resultado
-
-
-def _dividir_bloco(bloco, segmentos, max_dur):
-    inicio = bloco["inicio_seg"]
-    fim = bloco["fim_seg"]
-    sub_blocos = []
-
-    segs_no_bloco = [s for s in segmentos
-                     if s["fim"] >= inicio and s["inicio"] <= fim]
-
-    if not segs_no_bloco:
-        return [bloco]
-
-    corte_atual = segs_no_bloco[0]["inicio"]
-    textos_atual = []
-    ultimo_fim = segs_no_bloco[0]["inicio"]
-
-    for seg in segs_no_bloco:
-        if seg["fim"] - corte_atual >= max_dur:
-            gap = seg["inicio"] - ultimo_fim
-            if gap >= 1.5:
-                texto = " ".join(t for t in textos_atual if t)
-                if texto:
-                    sub_blocos.append({
-                        "inicio_seg": corte_atual,
-                        "fim_seg": ultimo_fim,
-                        "texto": texto,
-                    })
-                corte_atual = seg["inicio"]
-                textos_atual = [seg["texto"].strip()]
-            else:
-                textos_atual.append(seg["texto"].strip())
-        else:
-            textos_atual.append(seg["texto"].strip())
-        ultimo_fim = seg["fim"]
-
-    if textos_atual:
-        texto = " ".join(t for t in textos_atual if t)
-        if texto:
-            sub_blocos.append({
-                "inicio_seg": corte_atual,
-                "fim_seg": ultimo_fim,
-                "texto": texto,
-            })
-
-    return sub_blocos
+def _stem_pt(palavra):
+    p = palavra.lower().strip()
+    for suf in _SUFIXOS_PT:
+        if p.endswith(suf) and len(p) - len(suf) >= _STEM_MIN_RAIZ:
+            return p[: -len(suf)]
+    return p
 
 
 def _classificar_por_palavras(texto):
     texto_lower = texto.lower()
-    texto_lower = re.sub(r'[^\w\s]', ' ', texto_lower)
-    palavras_texto = set(texto_lower.split())
+    texto_lower_norm = re.sub(r'[^\w\s]', ' ', texto_lower)
+    palavras_texto = set(texto_lower_norm.split())
+    stems_texto = {_stem_pt(w) for w in palavras_texto}
     melhor_cat = None
     melhor_peso = 0
     for cat, config in CATEGORIAS.items():
@@ -603,7 +619,8 @@ def _classificar_por_palavras(texto):
                 if p_clean in texto_lower:
                     hits += 1
             else:
-                if p_clean in palavras_texto:
+                stem_kw = _stem_pt(p_clean)
+                if p_clean in palavras_texto or stem_kw in stems_texto:
                     hits += 1
         peso = hits * config["peso"]
         if peso > melhor_peso:
@@ -612,11 +629,32 @@ def _classificar_por_palavras(texto):
     return melhor_cat, melhor_peso
 
 
-def _chamar_ia(system_prompt, user_content, usar_ollama):
+def _chamar_ia(system_prompt, user_content, usar_ollama, max_tokens=None):
     if usar_ollama:
-        return _chamar_ollama(system_prompt, user_content)
-    else:
-        return _chamar_openai(system_prompt, user_content)
+        return _chamar_ollama(system_prompt, user_content, num_predict=max_tokens or 400)
+    return _chamar_openai(system_prompt, user_content, max_tokens=max_tokens or 800)
+
+
+def _extrair_json_objeto(conteudo):
+    """Retorna o primeiro objeto JSON válido encontrado no texto, ou None."""
+    conteudo = conteudo.replace("```json", "").replace("```", "").strip()
+    brace_count = 0
+    json_start = -1
+    for i, c in enumerate(conteudo):
+        if c == '{':
+            if brace_count == 0:
+                json_start = i
+            brace_count += 1
+        elif c == '}' and brace_count > 0:
+            brace_count -= 1
+            if brace_count == 0 and json_start >= 0:
+                try:
+                    dados = json.loads(conteudo[json_start:i + 1])
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(dados, dict):
+                    return dados
+    return None
 
 
 def _parsear_resposta_bruta(conteudo):
@@ -659,10 +697,11 @@ def _validar_e_corrigir(cortes, segmentos):
         fim = c.get("fim_seg", 0)
         duracao = fim - inicio
 
-        if duracao < 15:
-            fim = inicio + 60
-        if duracao > 120:
-            fim = inicio + 60
+        if not c.get("limites_ia"):
+            if duracao < 15:
+                fim = inicio + 60
+            if duracao > 120:
+                fim = inicio + 60
 
         c["inicio_seg"] = inicio
         c["fim_seg"] = fim
@@ -779,55 +818,12 @@ def _buscar_mais_proximo(inicio_alvo, segmentos, janela=60):
     return novo_inicio, novo_fim, texto
 
 
-def _encontrar_inicio_sugerido(frase_sugerida, segmentos, busca_inicio, busca_fim):
-    frase_clean = re.sub(r'[^\w\s]', '', frase_sugerida.lower().strip())
-    palavras_sugeridas = set(frase_clean.split())
-    if len(palavras_sugeridas) < 2:
-        return None
-
-    melhor_seg = None
-    melhor_overlap = 0
-    for seg in segmentos:
-        if seg["inicio"] < busca_inicio or seg["inicio"] > busca_fim:
-            continue
-        seg_clean = re.sub(r'[^\w\s]', '', seg["texto"].lower())
-        palavras_seg = set(seg_clean.split())
-        overlap = len(palavras_sugeridas & palavras_seg)
-        if overlap > melhor_overlap:
-            melhor_overlap = overlap
-            melhor_seg = seg
-
-    if melhor_seg and melhor_overlap >= len(palavras_sugeridas) * 0.4:
-        return melhor_seg["inicio"]
-    return None
-
-
 def _texto_no_intervalo(segmentos, inicio, fim):
     trechos = []
     for seg in segmentos:
         if seg["fim"] >= inicio and seg["inicio"] <= fim:
             trechos.append(seg["texto"].strip())
     return " ".join(trechos)
-
-
-def _construir_contexto(segmentos, inicio_seg, fim_seg, contexto_antes=45, contexto_depois=10):
-    antes_inicio = max(0, inicio_seg - contexto_antes)
-    antes_fim = inicio_seg
-    depois_inicio = fim_seg
-    depois_fim = fim_seg + contexto_depois
-
-    texto_antes = _texto_no_intervalo(segmentos, antes_inicio, antes_fim)
-    texto_seg = _texto_no_intervalo(segmentos, inicio_seg, fim_seg)
-    texto_depois = _texto_no_intervalo(segmentos, depois_inicio, depois_fim)
-
-    partes = []
-    if texto_antes.strip():
-        partes.append(f"[ANTES - o que leva ao momento]:\n{texto_antes.strip()}")
-    partes.append(f"[SEGMENTO - o clipe em si]:\n{texto_seg.strip()}")
-    if texto_depois.strip():
-        partes.append(f"[DEPOIS - o que segue]:\n{texto_depois.strip()}")
-
-    return "\n\n".join(partes)
 
 
 def detectar_highlights_por_audio(picos_audio, transcricao, max_cortes=5,
@@ -843,8 +839,8 @@ def detectar_highlights_por_audio(picos_audio, transcricao, max_cortes=5,
         inicio = max(0, centro - duracao_max / 2.0)
         fim = centro + duracao_max / 2.0
 
-        if fim - inicio > 90:
-            fim = inicio + 90
+        if fim - inicio > duracao_max:
+            fim = inicio + duracao_max
 
         texto_segmento = _texto_no_intervalo(segmentos, inicio, fim)
         if not texto_segmento:
