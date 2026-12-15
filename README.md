@@ -35,10 +35,10 @@ O projeto usa Qwen 2.5 7B via Ollama para detectar os melhores momentos das live
 
 ```bash
 # Se instalou o Ollama via sistema:
-ollama pull qwen2.5:7b
+ollama pull qwen3.5:9b
 
 # Se está usando o bin local do projeto:
-./ollama/bin/ollama pull qwen2.5:7b
+./ollama/bin/ollama pull qwen3.5:9b
 ```
 
 ### Subir o servidor Ollama
@@ -59,7 +59,7 @@ Para confirmar que está funcionando:
 
 ```bash
 curl http://localhost:11434/api/tags
-# Deve retornar um JSON com "qwen2.5:7b" nos modelos
+# Deve retornar um JSON com "qwen3.5:9b" nos modelos
 ```
 
 ### Configuração no .env
@@ -67,7 +67,7 @@ curl http://localhost:11434/api/tags
 ```env
 # Ollama (padrão já funciona local)
 OLLAMA_URL=http://localhost:11434
-OLLAMA_MODEL=qwen2.5:7b
+OLLAMA_MODEL=qwen3.5:9b
 OLLAMA_NUM_CTX=8192   # contexto maior evita prompt cortado
 
 # Se quiser usar OpenAI em vez de Ollama:

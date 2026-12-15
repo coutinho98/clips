@@ -318,7 +318,7 @@ def corrigir_transcricao(transcricao):
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     ollama_url = os.getenv("OLLAMA_URL", "http://localhost:11434")
-    ollama_model = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
+    ollama_model = os.getenv("OLLAMA_MODEL", "qwen3.5:9b")
 
     segmentos = transcricao.get("segmentos", [])
     if not segmentos:
@@ -375,6 +375,7 @@ def corrigir_transcricao(transcricao):
                             {"role": "user", "content": bloco},
                         ],
                         "stream": False,
+                        "think": False,
                         "options": {"temperature": 0.1, "num_predict": 1500},
                     },
                     timeout=120,
