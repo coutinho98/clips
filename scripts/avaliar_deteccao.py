@@ -14,7 +14,7 @@ Uso:
   venv/bin/python scripts/avaliar_deteccao.py --live ePpe8Fsf8rM --max-cortes 10
   venv/bin/python scripts/avaliar_deteccao.py --live ePpe8Fsf8rM --so-leitura
 
-Usa o provedor configurado (Ollama se o modelo estiver instalado, senão OpenAI).
+Usa só o Ollama (precisa estar no ar com o modelo instalado).
 """
 import argparse
 import glob
@@ -106,13 +106,15 @@ def avaliar_leitura(transcricao, picos, ref, max_cortes):
     from modules import highlights_detector as hd
 
     segs = transcricao["segmentos"]
-    usar_ollama = hd._usar_ollama()
+    if not hd._usar_ollama():
+        sys.exit(f"Ollama fora do ar ou sem o modelo {hd.OLLAMA_MODEL}.")
     janelas = hd._janelas_cobertura(segs)
+    centros = hd._centros_picos(picos)
     for c in janelas:
-        cat, peso = hd._peso_heuristico(c["texto"], c["inicio_seg"], c["fim_seg"], picos)
-        c["categoria"], c["peso"] = cat or "momento", peso
+        if hd._tem_pico(centros, c["inicio_seg"], c["fim_seg"]):
+            c["texto"] = f"{hd.MARCA_AUDIO} {c['texto']}"
     scores, _ = hd._pontuar_em_lotes(
-        janelas, usar_ollama, tamanho_lote=hd.COBERTURA_LOTE,
+        janelas, tamanho_lote=hd.COBERTURA_LOTE,
         max_chars=hd.COBERTURA_CHARS, prompt_extra=hd.PROMPT_PRE_SCREEN_COBERTURA_EXTRA,
     )
     escolhidas = hd._selecionar_janelas(janelas, scores, max(max_cortes * 3, 10))
@@ -123,8 +125,7 @@ def avaliar_leitura(transcricao, picos, ref, max_cortes):
             if any(min(fim, j["fim_seg"]) - max(ini, j["inicio_seg"]) > 10 for j in escolhidas)
         )
 
-    if usar_ollama:
-        hd._descarregar_ollama()
+    hd._descarregar_ollama()
     return {
         "janelas": len(janelas),
         "janelas_pontuadas": len(scores),
@@ -136,12 +137,12 @@ def avaliar_leitura(transcricao, picos, ref, max_cortes):
     }
 
 
-def avaliar_completo(transcricao, picos, ref, max_cortes):
+def avaliar_completo(transcricao, picos, ref, max_cortes, tag=None):
     from modules import highlights_detector as hd
     from modules.cut_refiner import refinar_cortes
     from config import LIVE_CLIPPER_DURACAO_MAX, LIVE_CLIPPER_DURACAO_MIN
 
-    cortes = hd.detectar_highlights(transcricao, picos_audio=picos, max_cortes=max_cortes)
+    cortes = hd.detectar_highlights(transcricao, picos_audio=picos, max_cortes=max_cortes, focus_tag=tag)
     cortes = refinar_cortes(cortes, transcricao, duracao_min=LIVE_CLIPPER_DURACAO_MIN - 5,
                             duracao_max=LIVE_CLIPPER_DURACAO_MAX)
     linhas = []
@@ -151,6 +152,7 @@ def avaliar_completo(transcricao, picos, ref, max_cortes):
             "inicio": round(c["inicio_seg"], 1), "fim": round(c["fim_seg"], 1),
             "duracao": round(c["fim_seg"] - c["inicio_seg"], 1),
             "score": c.get("score_viral"), "titulo": c.get("titulo"),
+            "aderencia_foco": c.get("aderencia_foco"), "tags": [t for t in c.get("tags", []) if t in hd.TAGS_CONTEUDO],
             "limites_ia": bool(c.get("limites_ia")),
             "referencia": grupo, "titulo_referencia": titulo_ref,
         })
@@ -164,6 +166,7 @@ def main():
     ap.add_argument("--live", help="id do vídeo (ex.: ePpe8Fsf8rM) ou nome live_<id>.mp4")
     ap.add_argument("--max-cortes", type=int, default=10)
     ap.add_argument("--so-leitura", action="store_true", help="mede só a etapa de leitura (mais barato)")
+    ap.add_argument("--tag", help="foco da detecção (engraçado, drama, reflexão, dica, polêmica, storytelling, emocional, viral)")
     args = ap.parse_args()
 
     ref = referencia_por_live()
@@ -191,10 +194,11 @@ def main():
         print(f"  mantidos alcançados: {resultado['mantidos_alcancados']}/{resultado['mantidos_total']}")
         print(f"  apagados alcançados: {resultado['apagados_alcancados']}/{resultado['apagados_total']}")
     else:
-        resultado = avaliar_completo(transcricao, picos, r, args.max_cortes)
+        resultado = avaliar_completo(transcricao, picos, r, args.max_cortes, tag=args.tag)
         print(f"\n{'ref':<9} {'score':>5} {'dur':>5}  título")
         for x in resultado["cortes"]:
-            print(f"{x['referencia']:<9} {x['score'] or '':>5} {x['duracao']:>5.0f}  {x['titulo']}")
+            tags = ",".join(x["tags"])
+            print(f"{x['referencia']:<9} {x['score'] or '':>5} {x['duracao']:>5.0f}  {x['titulo']}  [{tags}]")
         k = resultado["contagem"]
         print(f"\nDos {len(resultado['cortes'])} cortes: {k['mantidos']} em momentos que você manteve, "
               f"{k['apagados']} em momentos que você apagou, {k['novo']} novos (revisar).")
@@ -202,7 +206,7 @@ def main():
 
     pasta = PASTA_TEMP / "avaliacoes"
     pasta.mkdir(exist_ok=True)
-    nome = f"{Path(video).stem}_{'leitura' if args.so_leitura else 'completo'}_{time.strftime('%Y%m%d_%H%M%S')}.json"
+    nome = f"{Path(video).stem}_{'leitura' if args.so_leitura else 'completo'}{'_' + args.tag if args.tag else ''}_{time.strftime('%Y%m%d_%H%M%S')}.json"
     (pasta / nome).write_text(json.dumps(resultado, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"Relatório: {pasta / nome}  ({resultado['segundos']}s)")
 
