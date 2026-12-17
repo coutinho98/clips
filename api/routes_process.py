@@ -121,8 +121,13 @@ def _run_pipeline(url: Optional[str], video_path: Optional[str], config: dict, t
         from modules.live_downloader import baixar_live
         from modules.audio_analyzer import extrair_audio_do_video, detectar_momentos_interessantes
         from modules.transcriber import transcrever_audio, salvar_transcricao
-        from modules.heuristic_detector import detectar_highlights_heuristico
         from modules.clip_extractor import extrair_multiplos_cortes
+
+        from modules.highlights_detector import _usar_ollama, OLLAMA_MODEL, OLLAMA_URL
+        if not _usar_ollama():
+            _emit("Ollama indisponível", 0,
+                  error=f"Ligue o Ollama ({OLLAMA_URL}) com o modelo {OLLAMA_MODEL} antes de processar.")
+            return
 
         hook.emit("download", "Baixando vídeo...")
         job_id = gerar_job_id(url, video_path)
@@ -221,48 +226,25 @@ def _run_pipeline(url: Optional[str], video_path: Optional[str], config: dict, t
 
         hook.emit("highlights", "Detectando melhores momentos...")
         max_cuts = config.get("max_cuts", 5)
-        detect_method = config.get("detect_method", "ia")
         from config import LIVE_CLIPPER_DURACAO_MIN, LIVE_CLIPPER_DURACAO_MAX
-        cortes = []
-
-        if detect_method in ("heuristicas", "ambos"):
-            cortes_h = detectar_highlights_heuristico(
-                transcricao, momentos_audio, max_cortes=max_cuts,
-                duracao_min=LIVE_CLIPPER_DURACAO_MIN, duracao_max=LIVE_CLIPPER_DURACAO_MAX,
+        from modules.highlights_detector import detectar_highlights, OllamaIndisponivel
+        intervalos_existentes = _coletar_intervalos_existentes(safe_title)
+        if intervalos_existentes:
+            print(f"  {len(intervalos_existentes)} cortes já existentes serão evitados")
+        try:
+            cortes = detectar_highlights(
+                transcricao, picos_audio=momentos_audio, max_cortes=max_cuts,
+                focus_tag=tag, excluir_intervalos=intervalos_existentes,
             )
-            cortes.extend(cortes_h)
+        except OllamaIndisponivel as e:
+            _emit("Ollama indisponível", 0, error=str(e))
+            return
 
-        if detect_method in ("ia", "ambos"):
-            try:
-                from modules.highlights_detector import detectar_highlights, _usar_ollama
-                from config import OPENAI_API_KEY
-                if _usar_ollama() or OPENAI_API_KEY:
-                    intervalos_existentes = _coletar_intervalos_existentes(safe_title)
-                    if intervalos_existentes:
-                        print(f"  {len(intervalos_existentes)} cortes já existentes serão evitados")
-                    cortes_ia = detectar_highlights(
-                        transcricao, picos_audio=momentos_audio, max_cortes=max_cuts,
-                        focus_tag=tag, excluir_intervalos=intervalos_existentes,
-                    )
-                    cortes.extend(cortes_ia)
-            except Exception as e:
-                _emit("IA falhou", 50, warning=str(e))
-
-        if not cortes and detect_method == "ia":
-            print("  IA não encontrou cortes, tentando heurísticas...")
-            cortes_h = detectar_highlights_heuristico(
-                transcricao, momentos_audio, max_cortes=max_cuts,
-                duracao_min=LIVE_CLIPPER_DURACAO_MIN, duracao_max=LIVE_CLIPPER_DURACAO_MAX,
-            )
-            cortes.extend(cortes_h)
-
-        from live_clipper import _remover_duplicatas
-        cortes = _remover_duplicatas(cortes)
-        cortes = sorted(cortes, key=lambda x: x.get("score_viral") or 0, reverse=True)
-        cortes = cortes[:max_cuts]
+        cortes = cortes[:max_cuts]  # já vêm sem sobreposição e na ordem do Ollama
 
         if not cortes:
-            _emit("Nenhum corte encontrado", 0, error="Sem cortes")
+            msg = f"O Ollama não achou nenhum momento de '{tag}'" if tag else "O Ollama não achou nenhum momento bom"
+            _emit("Nenhum corte encontrado", 0, error=msg)
             return
 
         _emit(f"Refinando {len(cortes)} cortes...", 80)

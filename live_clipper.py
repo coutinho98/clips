@@ -6,7 +6,7 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from config import PASTA_OUTPUT, PASTA_TEMP, OPENAI_API_KEY
+from config import PASTA_OUTPUT, PASTA_TEMP
 from modules.cache import (
     salvar_cache, tem_etapa, obter_etapa, limpar_cache,
     gerar_job_id, lista_etapas_concluidas, ETAPAS,
@@ -14,7 +14,6 @@ from modules.cache import (
 from modules.live_downloader import baixar_live
 from modules.audio_analyzer import extrair_audio_do_video, detectar_momentos_interessantes
 from modules.transcriber import transcrever_audio, salvar_transcricao, gerar_srt
-from modules.heuristic_detector import detectar_highlights_heuristico
 from modules.clip_extractor import extrair_multiplos_cortes, gerar_preview
 
 
@@ -27,7 +26,7 @@ def processar_live(
     crop_vertical=True,
     legendas=False,
     estilo_legendas="neon",
-    detectar_por="ia",
+    focus_tag=None,
     bg_music=None,
     bg_music_volume=0.15,
     zoom_dinamico=False,
@@ -129,43 +128,14 @@ def processar_live(
         cortes = obter_etapa(job_id, "highlights")["cortes"]
         print(f"\n[5/6] [CACHE] {len(cortes)} cortes detectados")
     else:
-        print(f"\n[5/6] Detectando melhores momentos ({detectar_por})...")
-        cortes = []
+        foco = f", foco: {focus_tag}" if focus_tag else ""
+        print(f"\n[5/6] Detectando melhores momentos com Ollama{foco}...")
+        from modules.highlights_detector import detectar_highlights
+        cortes = detectar_highlights(
+            transcricao, picos_audio=momentos_audio, max_cortes=max_cortes, focus_tag=focus_tag,
+        )
 
-        if detectar_por in ("heuristicas", "ambos"):
-            print("  Analisando com heurísticas (100% grátis)...")
-            cortes_heur = detectar_highlights_heuristico(
-                transcricao, momentos_audio, max_cortes=max_cortes,
-                duracao_min=25, duracao_max=45,
-            )
-            cortes.extend(cortes_heur)
-
-        if detectar_por in ("ia", "ambos"):
-            try:
-                from modules.highlights_detector import detectar_highlights, _usar_ollama
-                tem_ia = _usar_ollama() or OPENAI_API_KEY
-                if tem_ia:
-                    provedor = "Ollama" if _usar_ollama() else "OpenAI GPT-4o-mini"
-                    print(f"  Analisando com IA ({provedor})...")
-                    cortes_ia = detectar_highlights(
-                        transcricao, picos_audio=momentos_audio, max_cortes=max_cortes,
-                    )
-                    cortes.extend(cortes_ia)
-                else:
-                    print("  [AVISO] Nem Ollama nem OpenAI disponíveis para IA")
-            except Exception as e:
-                print(f"  [AVISO] IA falhou: {e}")
-
-        if detectar_por == "audio":
-            from modules.highlights_detector import detectar_highlights_por_audio
-            cortes_audio = detectar_highlights_por_audio(
-                momentos_audio, transcricao, max_cortes=max_cortes,
-            )
-            cortes.extend(cortes_audio)
-
-        cortes = _remover_duplicatas(cortes)
-        cortes = sorted(cortes, key=lambda x: x.get("score_viral") or 0, reverse=True)
-        cortes = cortes[:max_cortes]
+        cortes = cortes[:max_cortes]  # já vêm sem sobreposição e na ordem do Ollama
 
         if resume:
             salvar_cache(job_id, "highlights", {"cortes": cortes})
@@ -369,9 +339,9 @@ if __name__ == "__main__":
     parser.add_argument("--estilo-legendas", type=str, default="neon",
                         choices=["neon", "karaoke", "box", "sombra"],
                         help="Estilo das legendas (default: neon)")
-    parser.add_argument("--detectar-por", type=str, default="ia",
-                        choices=["heuristicas", "ia", "audio", "ambos"],
-                        help="Método de detecção (default: ia - usa GPT pra entender o conteúdo)")
+    parser.add_argument("--tag", type=str, default=None,
+                        choices=["engraçado", "drama", "reflexão", "dica", "polêmica", "storytelling", "emocional", "viral"],
+                        help="Foco da detecção pelo Ollama (default: os melhores momentos de qualquer tipo)")
     parser.add_argument("--bg-music", type=str, help="Caminho para música de fundo")
     parser.add_argument("--bg-music-volume", type=float, default=0.15,
                         help="Volume da música de fundo (0.0 a 1.0, default: 0.15)")
@@ -393,7 +363,7 @@ if __name__ == "__main__":
         "crop_vertical": not args.sem_crop,
         "legendas": args.legendas,
         "estilo_legendas": args.estilo_legendas,
-        "detectar_por": args.detectar_por,
+        "focus_tag": args.tag,
         "bg_music": args.bg_music,
         "bg_music_volume": args.bg_music_volume,
         "zoom_dinamico": args.zoom_dinamico,
