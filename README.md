@@ -4,7 +4,7 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-WebSocket-009688?logo=fastapi&logoColor=white)
 ![React](https://img.shields.io/badge/React_19-Vite_+_Tailwind_v4-61DAFB?logo=react&logoColor=black)
 ![Ollama](https://img.shields.io/badge/IA_local-Ollama_·_Qwen_3.5-000000)
-![Tests](https://img.shields.io/badge/tests-66_passing-2ea44f)
+![Tests](https://img.shields.io/badge/tests-80_passing-2ea44f)
 
 Transforma lives e podcasts longos em **cortes verticais (9:16) prontos para Shorts, Reels e TikTok**. Cole o link: o sistema baixa, transcreve, lê a live inteira com IA local, escolhe os melhores momentos com início e fim no lugar certo, enquadra quem está falando e queima legendas animadas. Tudo roda na sua máquina, sem custo de API.
 
@@ -30,7 +30,7 @@ Transforma lives e podcasts longos em **cortes verticais (9:16) prontos para Sho
 
 - **Lê a live inteira.** Janelas de ~60 s a cada 30 s cobrem 100% da transcrição; nenhum trecho fica de fora por falta de palavra-chave.
 - **A IA escolhe início e fim.** O modelo recebe as frases numeradas e aponta onde o assunto começa e onde está o desfecho. Cortes de 15 a 90 s, sem cortar frase ao meio nem perder a punchline.
-- **IA 100% local.** Ollama + Qwen 3.5 9B na GPU. OpenAI (`gpt-4o-mini`) opcional.
+- **IA 100% local.** Ollama + Qwen 3.5 9B na GPU. A detecção depende só do Ollama: sem ele, o processamento não começa.
 - **Transcrição rápida em português.** Parakeet TDT 0.6B ajustado para PT, com timestamp por palavra (~2 min para 2,5 h de áudio).
 - **Enquadramento inteligente.** YOLOv8 + diarização por áudio seguem quem está falando no crop vertical.
 - **Legendas animadas.** Karaokê, neon, pop, slide, box, sombra, máquina de escrever e arco-íris, com fontes próprias.
@@ -112,7 +112,7 @@ curl -s localhost:11434/api/tags
 
 Rodar o Ollama como serviço separado é intencional: com pouca RAM, se o sistema precisar matar um processo, ele mata só o Ollama, e não o terminal inteiro. Para parar: `systemctl --user stop ollama-falatu`.
 
-Se o Ollama não estiver disponível e houver `OPENAI_API_KEY` válida, a detecção usa `gpt-4o-mini`.
+A detecção de cortes usa só o Ollama. Se ele estiver fora do ar, o processamento avisa antes de baixar ou transcrever. Se ele cair no meio (ex.: falta de RAM), cada chamada espera e tenta de novo até 4 vezes; se não voltar, a detecção para com erro em vez de entregar cortes pela metade. Suba o serviço com `-p Restart=on-failure` para ele voltar sozinho.
 
 ## Uso
 
@@ -150,7 +150,7 @@ python live_clipper.py --batch urls.txt -n 8
 | `--video` | — | Vídeo local |
 | `--batch` | — | Arquivo `.txt` com uma URL por linha |
 | `-n`, `--max-cortes` | `12` | Número máximo de cortes |
-| `--detectar-por` | `ia` | `ia`, `heuristicas`, `audio` ou `ambos` |
+| `--tag` | — | Foco: `engraçado`, `drama`, `reflexão`, `dica`, `polêmica`, `storytelling`, `emocional` ou `viral` |
 | `--transcricao` | `local` | `local` (Whisper) ou `api` (OpenAI) |
 | `--modelo-whisper` | `base` | `tiny`, `base`, `small`, `medium`, `large` |
 | `--legendas` | desligado | Queimar legendas |
@@ -168,13 +168,14 @@ A interface web usa Parakeet; a CLI usa Whisper por padrão.
 
 ## Detecção de cortes
 
-O detector (`modules/highlights_detector.py`) trabalha em três passos:
+O detector (`modules/highlights_detector.py`) usa só o Ollama, em quatro passos:
 
-1. **Cobertura total.** A transcrição vira janelas de ~60 s a cada 30 s, alinhadas às frases.
-2. **Pré-avaliação em lote.** A IA dá uma nota de 1 a 10 para cada janela, 10 por chamada, lendo o texto completo. Palavras-chave, padrões de conversa e picos de áudio só desempatam.
-3. **Avaliação com contexto.** As melhores janelas (sem sobreposição) vão para a IA com 45 s antes e 30 s depois, em linhas numeradas `[n | +Ts]`. Ela devolve nota, título, gancho e `inicio_id`/`fim_id`, convertidos em tempos exatos de frase.
+1. **Cobertura total.** A transcrição vira janelas de ~60 s a cada 30 s, alinhadas às frases. Janelas com pico de voz (risada, grito) ganham a marca `[VOZ ALTA]`, que o Ollama lê.
+2. **Triagem em lote.** O Ollama dá uma nota de 1 a 10 para cada janela, 10 por chamada. Sem tag, a nota é de potencial viral; com tag, é "o quanto este trecho tem um momento [tag]", e trechos abaixo de 4 nem seguem adiante. Janela sem nota não entra.
+3. **Escolha do clipe.** As melhores janelas vão para o Ollama com 45 s antes e 30 s depois, em linhas numeradas `[n | +Ts]`. Ele devolve nota, título, gancho e `inicio_id`/`fim_id`. Com tag, recebe também as regras de corte e a duração ideal daquela tag (`PERFIS_FOCO`).
+4. **Juiz às cegas.** O clipe escolhido vai, sozinho, para outra chamada que **não sabe qual tag procuramos** e dá uma nota de 0 a 10 para cada tipo. Com tag, o clipe só entra se a tag tiver nota 5 ou mais e nenhuma outra passar dela por mais de 3 pontos. As tags do corte saem dessas notas (até 2), e `viral` só entra com score 8 ou mais. A ordem final é a média entre o score viral e a nota da tag.
 
-Depois disso, o refinador (`modules/cut_refiner.py`) respeita os limites escolhidos pela IA e só acrescenta até 1,2 s de respiro para a reação, sem invadir a próxima fala. Se nenhum lote da IA responder, a detecção aborta em segundos e o pipeline usa as heurísticas.
+Depois disso, o refinador (`modules/cut_refiner.py`) respeita os limites escolhidos pela IA e só acrescenta até 1,2 s de respiro para a reação, sem invadir a próxima fala. Se nenhum lote da IA responder, a detecção aborta com erro; não há fallback por heurística.
 
 ### Avaliar mudanças na detecção
 
@@ -229,10 +230,9 @@ Todas as opções ficam no `.env` (modelo em `.env.example`). As principais:
 | `OLLAMA_URL` | `http://localhost:11434` | Servidor do Ollama |
 | `OLLAMA_MODEL` | `qwen3.5:9b` | Modelo da detecção |
 | `OLLAMA_NUM_CTX` | `8192` | Janela de contexto (evita prompt cortado) |
-| `OPENAI_API_KEY` | — | Alternativa ao Ollama |
 | `DETECCAO_JANELA_SEG` / `DETECCAO_PASSO_SEG` | `60` / `30` | Tamanho e passo das janelas de leitura |
 | `DETECCAO_DURACAO_MAX` | `90` | Duração máxima de um corte escolhido pela IA |
-| `LIVE_CLIPPER_DURACAO_MIN` / `_MAX` | `25` / `45` | Limites para cortes sem limites da IA (heurísticas) |
+| `LIVE_CLIPPER_DURACAO_MIN` / `_MAX` | `25` / `45` | Limites do refinador para cortes sem limites da IA |
 | `RESOLUCAO` | `1080x1920` | Resolução de saída |
 | `API_HOST` / `API_PORT` | `127.0.0.1` / `8000` | Endereço da API |
 | `POSTAR_PLATAFORMAS` | `youtube,tiktok` | Plataformas da fila |
@@ -277,7 +277,6 @@ pip install -U "yt-dlp[default]"         # quando o YouTube começar a dar erro 
 │   ├── parakeet_transcriber.py # Parakeet TDT PT na GPU
 │   ├── audio_analyzer.py       # Picos de energia do áudio
 │   ├── highlights_detector.py  # Leitura da live e escolha dos cortes com IA
-│   ├── heuristic_detector.py   # Detecção offline por palavras-chave
 │   ├── cut_refiner.py          # Ajuste dos limites às frases
 │   ├── smart_framer.py         # Enquadramento 9:16 (YOLOv8 + falante)
 │   ├── speaker_diarizer.py     # Quem fala quando (MFCC)

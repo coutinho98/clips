@@ -150,7 +150,7 @@ const TABS = [
 
 const RESET_KEYS = {
   subtitle: ['font_size', 'subtitle_style', 'highlight_color', 'base_color', 'text_margin_bottom'],
-  processing: ['max_cuts', 'whisper_model', 'detect_method'],
+  processing: ['max_cuts', 'whisper_model'],
   effects: ['crop_vertical', 'zoom_dinamico', 'fade_transition', 'bg_music_volume'],
 }
 
@@ -263,13 +263,6 @@ export default function ConfigPanel({ config, defaults, onUpdate, disabled }) {
                   <option value="small">Whisper Small</option>
                   <option value="medium">Whisper Medium (lento)</option>
                   <option value="large">Whisper Large (mais lento)</option>
-                </Select>
-              </Field>
-              <Field label="Detecção de momentos" htmlFor="cfg-detect">
-                <Select id="cfg-detect" value={config.detect_method} onChange={(e) => set('detect_method')(e.target.value)} disabled={disabled}>
-                  <option value="ia">IA (Ollama ou OpenAI)</option>
-                  <option value="heuristicas">Heurísticas</option>
-                  <option value="ambos">IA + heurísticas</option>
                 </Select>
               </Field>
             </Section>
